@@ -19,6 +19,8 @@ permissions:
 jobs:
   bot-scope:
     name: bot-scope
+    # Ordinary branches have nothing to validate; skip them before requesting a runner.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.head_ref == 'bot/nix-hashes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
