@@ -1,6 +1,6 @@
 # OpenCodex
 
-**A fork of [opencode](https://github.com/sst/opencode) — the open-source AI coding agent — extended with remote control from Telegram and a signature theme.**
+**A fork of [opencode](https://github.com/sst/opencode) — the open-source AI coding agent — extended with remote control from Telegram, a signature theme and an autonomous coding-workflow harness.**
 
 OpenCodex keeps everything upstream opencode does (TUI, agents, LSP, MCP, 75+ providers) and adds:
 
@@ -17,19 +17,32 @@ export TELEGRAM_CHAT_ID=<your chat id>   # optional: first chat to message the b
 
 What it does:
 
-| From Telegram you can… | How |
-|---|---|
-| Approve tool/permission prompts | Inline buttons: ✅ Once / 🔁 Always / ❌ Reject |
-| Get notified when a turn finishes | Auto message `Turn finished: <session title>` |
-| Send the next prompt | Just type text — it goes to the most recent session |
-| Switch the target session | `/use <sessionID>` |
-| List sessions | `/status` |
+| From Telegram you can…            | How                                                 |
+| --------------------------------- | --------------------------------------------------- |
+| Approve tool/permission prompts   | Inline buttons: ✅ Once / 🔁 Always / ❌ Reject     |
+| Get notified when a turn finishes | Auto message `Turn finished: <session title>`       |
+| Send the next prompt              | Just type text — it goes to the most recent session |
+| Switch the target session         | `/use <sessionID>`                                  |
+| List sessions                     | `/status`                                           |
 
 Implementation: `packages/plugins/telegram` (public plugin API, ~300 lines, zero upstream patches needed) wired into the internal plugin set at `packages/core/src/plugin/telegram.ts`.
 
 ### 🎨 `opencodex` theme
 
 Signature dusk-violet theme (`packages/tui/src/theme/assets/opencodex.json`), dark + light variants, selected as the default fallback theme. Also available in the theme picker alongside all upstream themes.
+
+### 🤖 Autonomous coding harness
+
+`packages/harness` adds repeatable multi-stage coding workflows on top of OpenCodex sessions: declarative `plan → implement → review` runs, per-role permission presets, quality gates, execution timeouts, cost/token metrics and durable artifacts (`workflow.json`, `run.json`, `run.md`, stage outputs and event traces).
+
+```bash
+opencode harness validate packages/harness/examples/autonomous-feature.json
+opencode harness run packages/harness/examples/autonomous-feature.json \
+  --task "add a small utility and tests" \
+  --directory /path/to/project
+```
+
+See [`packages/harness`](./packages/harness) for the workflow contract, API, artifact layout and roadmap.
 
 ### 🖼 Branding
 
@@ -46,4 +59,4 @@ bun run check         # lint + typecheck
 
 ## Upstream
 
-Synced from `anomalyco/opencode` (MIT). All credit for the agent, TUI and protocol goes to the opencode authors; see `LICENSE`.
+Synced from [`sst/opencode`](https://github.com/sst/opencode) (MIT). All credit for the agent, TUI and protocol goes to the opencode authors; see `LICENSE`.

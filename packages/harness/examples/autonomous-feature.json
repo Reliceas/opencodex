@@ -1,0 +1,57 @@
+{
+  "$schema": "../workflow.schema.json",
+  "version": 1,
+  "name": "autonomous-feature",
+  "description": "Plan, implement and review a coding task with explicit permissions and quality gates.",
+  "agents": {
+    "planner": {
+      "agent": "plan",
+      "permissions": "read-only"
+    },
+    "builder": {
+      "agent": "build",
+      "permissions": "workspace-write"
+    },
+    "reviewer": {
+      "agent": "plan",
+      "permissions": "read-only"
+    }
+  },
+  "stages": [
+    {
+      "id": "plan",
+      "title": "Implementation plan",
+      "agent": "planner",
+      "prompt": "Create a concise implementation plan for this task in {{run.directory}}.\n\nTask: {{task}}\n\nDo not edit files. Return concrete steps, risks and verification commands.",
+      "timeout": 600000
+    },
+    {
+      "id": "implement",
+      "title": "Implementation",
+      "agent": "builder",
+      "prompt": "Implement the task in {{run.directory}}.\n\nTask: {{task}}\n\nApproved plan:\n{{stage.plan.output}}\n\nKeep the change focused. Run relevant checks yourself when available. End with a concise summary of files changed and checks run.",
+      "gates": [
+        {
+          "command": "git diff --check",
+          "timeout": 30000,
+          "optional": true
+        }
+      ],
+      "timeout": 600000
+    },
+    {
+      "id": "review",
+      "title": "Adversarial review",
+      "agent": "reviewer",
+      "prompt": "Review the implementation in {{run.directory}} without editing files.\n\nTask: {{task}}\nPlan:\n{{stage.plan.output}}\nImplementation summary:\n{{stage.implement.output}}\n\nInspect the actual diff. Report only actionable correctness, security, regression or test gaps. If none, say so clearly.",
+      "timeout": 600000
+    }
+  ],
+  "gates": [
+    {
+      "command": "git status --short",
+      "timeout": 30000,
+      "optional": true
+    }
+  ]
+}

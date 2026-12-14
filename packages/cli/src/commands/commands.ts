@@ -350,6 +350,38 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "List all available models",
       globalFlags: ServerFlags,
     }),
+    Spec.make("harness", {
+      description: "Run autonomous multi-stage coding workflows",
+      globalFlags: ServerFlags,
+      commands: [
+        Spec.make("validate", {
+          description: "Validate a harness workflow",
+          params: {
+            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON file")),
+          },
+        }),
+        Spec.make("run", {
+          description: "Run a harness workflow",
+          params: {
+            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON file")),
+            task: Flag.String("task").pipe(Flag.withDescription("Task for the workflow to complete")),
+            directory: Flag.String("directory").pipe(
+              Flag.withDescription("Project directory to work in (default: current directory)"),
+              Flag.optional,
+            ),
+            artifacts: Flag.String("artifacts").pipe(
+              Flag.withDescription("Directory for harness run artifacts"),
+              Flag.optional,
+            ),
+            model: Flag.String("model").pipe(
+              Flag.withAlias("m"),
+              Flag.withDescription("Model override in the format provider/model#variant"),
+              Flag.optional,
+            ),
+          },
+        }),
+      ],
+    }),
     Spec.make("stats", {
       description: "Show shareable usage statistics",
       globalFlags: ServerFlags,

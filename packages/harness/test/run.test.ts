@@ -1,0 +1,338 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { runWorkflow } from "../src/run"
+import type { HarnessClient } from "../src/run"
+
+test("aborting interrupts the active stage", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-abort-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "abort-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}" }],
+      }),
+    )
+    const controller = new AbortController()
+    const interrupts: string[] = []
+    const location = { directory: root }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-abort",
+            projectID: "project",
+            cost: 0,
+            tokens: {},
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () => Promise.resolve({ id: "session-abort", cost: 0, tokens: {} }),
+        prompt: () => {
+          setTimeout(() => controller.abort(), 0)
+          return Promise.resolve({})
+        },
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: (input?: { readonly signal?: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await new Promise<void>((resolve) =>
+              input?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+            )
+          },
+        }),
+      },
+      message: { list: () => Promise.resolve({ data: [], cursor: {} }) },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements only the surfaces reached before the abort; no gates or output extraction run.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+      signal: controller.signal,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(report.stages[0]?.error).toBe("Workflow interrupted")
+    expect(interrupts).toEqual(["session-abort"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("interrupting a workflow gate records the gate in the report", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-gate-abort-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "gate-abort-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}" }],
+        gates: [{ command: "sleep 60", optional: true }],
+      }),
+    )
+    const controller = new AbortController()
+    const location = { directory: root }
+    const shellInfo = {
+      id: "shell-gate-abort",
+      status: "running",
+      command: "sleep 60",
+      cwd: root,
+      shell: "test",
+      file: "output",
+      metadata: {},
+      time: { started: 1 },
+    }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-gate-abort",
+            projectID: "project",
+            cost: 0,
+            tokens: {},
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () => Promise.resolve({ id: "session-gate-abort", cost: 0, tokens: {} }),
+        prompt: () => Promise.resolve({}),
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            yield {
+              type: "session.execution.succeeded",
+              created: 2,
+              data: { sessionID: "session-gate-abort" },
+            }
+          },
+        }),
+      },
+      message: {
+        list: () =>
+          Promise.resolve({
+            data: [
+              {
+                id: "message-gate-abort",
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: "implemented" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {
+        create: () => {
+          controller.abort()
+          return Promise.resolve({ location, data: shellInfo })
+        },
+        get: () => Promise.resolve({ location, data: shellInfo }),
+        output: () => Promise.resolve({ location, data: { output: "", cursor: 0, size: 0, truncated: false } }),
+        remove: () => Promise.resolve(),
+      },
+      permission: {},
+    }
+    // SAFETY: this scripted client implements only the surfaces needed for a one-stage run into a cancelled workflow gate.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+      signal: controller.signal,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(report.stages[0]?.status).toBe("passed")
+    expect(report.gates.map((gate) => [gate.command, gate.status, gate.error])).toEqual([
+      ["sleep 60", "interrupted", "Workflow interrupted"],
+    ])
+    expect(JSON.parse(await Bun.file(path.join(report.runDirectory, "run.json")).text()).gates[0].status).toBe(
+      "interrupted",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("runs stages in order and writes durable artifacts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "scripted-demo",
+        agents: { planner: {}, builder: {} },
+        stages: [
+          { id: "plan", agent: "planner", prompt: "Plan {{task}}" },
+          {
+            id: "implement",
+            agent: "builder",
+            prompt: "Implement using {{stage.plan.output}}",
+            gates: [{ command: "exit 0", timeout: 5_000 }],
+          },
+        ],
+      }),
+    )
+
+    const prompts: string[] = []
+    const permissionReplies: Array<{ readonly requestID: string; readonly decision: string }> = []
+    const outputs = new Map<string, string>()
+    const waiters = new Set<() => void>()
+    let currentSession = ""
+    let created = 0
+    const location = { directory: root }
+
+    const scripted = {
+      sessions: {
+        create: (input: { readonly title?: string | null }) => {
+          created += 1
+          currentSession = `session-${created}`
+          outputs.set(currentSession, created === 1 ? "scripted plan output" : "scripted implementation output")
+          return Promise.resolve({
+            id: currentSession,
+            projectID: "project",
+            cost: 0,
+            tokens: {},
+            time: { created: 1, updated: 1 },
+            title: input.title ?? undefined,
+            location: { directory: root },
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            projectID: "project",
+            cost: 0.0123,
+            tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 2 },
+            location: { directory: root },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          for (const resolve of waiters) resolve()
+          waiters.clear()
+          return Promise.resolve({})
+        },
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            const seen = prompts.length
+            while (prompts.length === seen) {
+              await new Promise<void>((resolve) => waiters.add(resolve))
+            }
+            yield {
+              type: "permission.asked",
+              created: 2,
+              data: {
+                id: `permission-${prompts.length}`,
+                sessionID: currentSession,
+                action: "edit",
+                resources: ["*"],
+              },
+            }
+            yield { type: "session.execution.succeeded", created: 3, data: { sessionID: currentSession } }
+          },
+        }),
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: outputs.get(input.sessionID) ?? "" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {
+        create: () =>
+          Promise.resolve({
+            location,
+            data: {
+              id: "shell-1",
+              status: "exited",
+              command: "exit 0",
+              cwd: root,
+              shell: "test",
+              file: "output",
+              exit: 0,
+              metadata: {},
+              time: { started: 1, completed: 2 },
+            },
+          }),
+        get: () => Promise.resolve({ location, data: { id: "shell-1", status: "exited", exit: 0 } }),
+        output: () => Promise.resolve({ location, data: { output: "", cursor: 0, size: 0, truncated: false } }),
+        remove: () => Promise.resolve(),
+      },
+      permission: {
+        reply: (input: { readonly requestID: string; readonly decision: "once" | "always" | "reject" }) => {
+          permissionReplies.push(input)
+          return Promise.resolve()
+        },
+      },
+    }
+    // SAFETY: this scripted client implements the narrow behavioral surface runWorkflow consumes; generated transport
+    // types require unrelated fields that would make the orchestration test depend on API representation details.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(prompts).toEqual(["Plan demo task", "Implement using scripted plan output"])
+    expect(report.stages.map((stage) => stage.status)).toEqual(["passed", "passed"])
+    expect(report.stages[0]?.prompt).toBe("Plan demo task")
+    expect(report.stages[0]?.cost).toBe(0.0123)
+    expect(report.stages[0]?.tokens?.output).toBe(20)
+    expect(permissionReplies.map((reply) => [reply.requestID, reply.decision])).toEqual([
+      ["permission-1", "reject"],
+      ["permission-2", "reject"],
+    ])
+    expect(await Bun.file(path.join(report.runDirectory, "workflow.json")).exists()).toBe(true)
+    expect(await Bun.file(path.join(report.runDirectory, "run.json")).exists()).toBe(true)
+    expect(await Bun.file(path.join(report.runDirectory, "run.md")).text()).toContain("scripted-demo")
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "plan.md")).text()).toBe("scripted plan output")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
