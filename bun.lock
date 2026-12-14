@@ -194,6 +194,7 @@
         "@opencode/codemode": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/plugin-browser": "workspace:*",
+        "@opencode/plugin-telegram": "workspace:*",
         "@opencode/pty": "0.6.1",
         "@opencode/schema": "workspace:*",
         "@opencode/util": "workspace:*",
@@ -489,6 +490,20 @@
       "dependencies": {
         "marked": "18.0.11",
       },
+      "devDependencies": {
+        "@opencode/core": "workspace:*",
+        "@tsconfig/bun": "1.0.9",
+        "@types/bun": "1.4.3",
+        "@typescript/native": "npm:typescript@7.1.0-beta",
+        "effect": "catalog:",
+      },
+      "peerDependencies": {
+        "@opencode/plugin": "^2.0.27 || ^0.0.0-dev",
+      },
+    },
+    "packages/plugins/telegram": {
+      "name": "@opencode/plugin-telegram",
+      "version": "2.5.1",
       "devDependencies": {
         "@opencode/core": "workspace:*",
         "@tsconfig/bun": "1.0.9",
@@ -1524,6 +1539,8 @@
     "@opencode/plugin-figma": ["@opencode/plugin-figma@workspace:packages/plugins/figma"],
 
     "@opencode/plugin-s3-artifacts": ["@opencode/plugin-s3-artifacts@workspace:packages/plugins/s3-artifacts"],
+
+    "@opencode/plugin-telegram": ["@opencode/plugin-telegram@workspace:packages/plugins/telegram"],
 
     "@opencode/plugin-vercel-artifacts": ["@opencode/plugin-vercel-artifacts@workspace:packages/plugins/vercel-artifacts"],
 
