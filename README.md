@@ -33,7 +33,7 @@ Signature dusk-violet theme (`packages/tui/src/theme/assets/opencodex.json`), da
 
 ### 🤖 Autonomous coding harness
 
-`packages/harness` adds repeatable multi-stage coding workflows on top of OpenCodex sessions: declarative `plan → implement → review` runs, per-role permission presets, quality gates, execution timeouts, cost/token metrics and durable artifacts (`workflow.json`, `run.json`, `run.md`, stage outputs and event traces).
+`packages/harness` adds repeatable multi-stage coding workflows on top of OpenCodex sessions: declarative `plan → implement → review` runs, per-role permission presets, quality gates, self-healing repair attempts with failure feedback, execution timeouts, cost/token metrics and durable artifacts (`workflow.json`, `run.json`, `run.md`, stage outputs and event traces).
 
 ```bash
 opencode harness validate packages/harness/examples/autonomous-feature.json

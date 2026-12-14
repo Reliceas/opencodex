@@ -79,7 +79,12 @@
           "timeout": {
             "type": "integer",
             "exclusiveMinimum": 0,
-            "description": "Milliseconds before the stage execution is interrupted"
+            "description": "Milliseconds before one stage attempt is interrupted"
+          },
+          "attempts": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Maximum total attempts after failed execution or required gates; defaults to 1"
           },
           "gates": {
             "type": "array",

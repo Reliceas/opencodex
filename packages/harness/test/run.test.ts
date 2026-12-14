@@ -27,11 +27,11 @@ test("aborting interrupts the active stage", async () => {
             id: "session-abort",
             projectID: "project",
             cost: 0,
-            tokens: {},
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             time: { created: 1, updated: 1 },
             location,
           }),
-        get: () => Promise.resolve({ id: "session-abort", cost: 0, tokens: {} }),
+        get: () => Promise.resolve({ id: "session-abort", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }),
         prompt: () => {
           setTimeout(() => controller.abort(), 0)
           return Promise.resolve({})
@@ -107,11 +107,11 @@ test("interrupting a workflow gate records the gate in the report", async () => 
             id: "session-gate-abort",
             projectID: "project",
             cost: 0,
-            tokens: {},
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             time: { created: 1, updated: 1 },
             location,
           }),
-        get: () => Promise.resolve({ id: "session-gate-abort", cost: 0, tokens: {} }),
+        get: () => Promise.resolve({ id: "session-gate-abort", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }),
         prompt: () => Promise.resolve({}),
         interrupt: () => Promise.resolve({ interrupted: true }),
       },
@@ -218,7 +218,7 @@ test("runs stages in order and writes durable artifacts", async () => {
             id: currentSession,
             projectID: "project",
             cost: 0,
-            tokens: {},
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             time: { created: 1, updated: 1 },
             title: input.title ?? undefined,
             location: { directory: root },
@@ -332,6 +332,174 @@ test("runs stages in order and writes durable artifacts", async () => {
     expect(await Bun.file(path.join(report.runDirectory, "run.json")).exists()).toBe(true)
     expect(await Bun.file(path.join(report.runDirectory, "run.md")).text()).toContain("scripted-demo")
     expect(await Bun.file(path.join(report.runDirectory, "stages", "plan.md")).text()).toBe("scripted plan output")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("retries a failed quality gate with repair feedback and records both attempts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-retry-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "retry-demo",
+        agents: { builder: {} },
+        stages: [
+          {
+            id: "implement",
+            agent: "builder",
+            prompt: "Implement {{task}}",
+            attempts: 2,
+            gates: [{ command: "check", timeout: 5_000 }],
+          },
+        ],
+      }),
+    )
+
+    const prompts: string[] = []
+    const gateOutputs: string[] = []
+    const location = { directory: root }
+    let created = 0
+    let currentSession = ""
+    const scripted = {
+      sessions: {
+        create: () => {
+          created += 1
+          currentSession = `session-${created}`
+          return Promise.resolve({
+            id: currentSession,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: input.sessionID === "session-1" ? 0.01 : 0.02,
+            tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            yield { type: "session.execution.succeeded", created: 2, data: { sessionID: currentSession } }
+          },
+        }),
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [
+                  { type: "text", text: input.sessionID === "session-1" ? "first output" : "repaired output" },
+                ],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {
+        create: () => {
+          const failed = gateOutputs.length === 0
+          gateOutputs.push(failed ? "first failure" : "")
+          return Promise.resolve({
+            location,
+            data: {
+              id: `shell-${gateOutputs.length}`,
+              status: "exited",
+              command: "check",
+              cwd: root,
+              shell: "test",
+              file: "output",
+              exit: failed ? 1 : 0,
+              metadata: {},
+              time: { started: 1, completed: 2 },
+            },
+          })
+        },
+        get: (input: { readonly id: string }) =>
+          Promise.resolve({
+            location,
+            data: {
+              id: input.id,
+              status: "exited",
+              exit: input.id === "shell-1" ? 1 : 0,
+            },
+          }),
+        output: (input: { readonly id: string }) =>
+          Promise.resolve({
+            location,
+            data: {
+              output: input.id === "shell-1" ? "first failure" : "",
+              cursor: 0,
+              size: 0,
+              truncated: false,
+            },
+          }),
+        remove: () => Promise.resolve(),
+      },
+      permission: {},
+    }
+    // SAFETY: this scripted client implements the surfaces exercised by the two-attempt orchestration path.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toBe("Implement demo task")
+    expect(prompts[1]).toContain("Implement demo task")
+    expect(prompts[1]).toContain("## Repair required")
+    expect(prompts[1]).toContain("`check` (failed, exit 1)")
+    expect(prompts[1]).toContain("first failure")
+    expect(prompts[1]).toContain("first output")
+
+    const stage = report.stages[0]
+    expect(stage?.status).toBe("passed")
+    expect(stage?.output).toBe("repaired output")
+    expect(stage?.attempts).toHaveLength(2)
+    expect(stage?.attempts[0]?.gates[0]?.status).toBe("failed")
+    expect(stage?.attempts[1]?.gates[0]?.status).toBe("passed")
+    expect(stage?.cost).toBe(0.03)
+    expect(stage?.tokens?.input).toBe(20)
+    expect(stage?.tokens?.output).toBe(40)
+
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.attempt-1.md")).text()).toBe(
+      "first output",
+    )
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.attempt-2.md")).text()).toBe(
+      "repaired output",
+    )
+    const markdown = await Bun.file(path.join(report.runDirectory, "run.md")).text()
+    expect(markdown).toContain("## Repair attempts")
+    expect(markdown).toContain("stage:implement#1")
+    expect(markdown).toContain("stage:implement#2")
+    expect(JSON.parse(await Bun.file(path.join(report.runDirectory, "run.json")).text()).stages[0].attempts).toHaveLength(
+      2,
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

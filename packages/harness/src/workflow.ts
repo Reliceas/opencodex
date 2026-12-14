@@ -35,8 +35,10 @@ export type Stage = {
   /** Key in the workflow's `agents` object. */
   readonly agent: string
   readonly prompt: string
-  /** Milliseconds before the stage execution is interrupted. */
+  /** Milliseconds before one stage attempt is interrupted. */
   readonly timeout?: number
+  /** Maximum total attempts after failed execution or required gates; defaults to 1. */
+  readonly attempts?: number
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -142,7 +144,7 @@ function parseAgent(input: unknown, path: string): AgentSpec {
 
 function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
-  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "gates"], path)
+  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "gates"], path)
   const id = requiredString(value.id, `${path}.id`)
   if (!/^[a-z0-9][a-z0-9-_]*$/.test(id)) {
     throw new WorkflowError(`${path}.id must use lowercase letters, numbers, hyphens or underscores`)
@@ -153,6 +155,7 @@ function parseStage(input: unknown, path: string): Stage {
     agent: requiredString(value.agent, `${path}.agent`),
     prompt: requiredString(value.prompt, `${path}.prompt`),
     timeout: value.timeout === undefined ? undefined : positiveInteger(value.timeout, `${path}.timeout`),
+    attempts: value.attempts === undefined ? undefined : positiveInteger(value.attempts, `${path}.attempts`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
 }
