@@ -154,6 +154,14 @@ describe("quality gates", () => {
 
     await expect(pending).rejects.toThrow("Workflow interrupted")
   })
+
+  test("keeps failure diagnostics at the end of verbose output", async () => {
+    const output = `${"verbose output\n".repeat(1_500)}final compiler error`
+    const result = await executeGate(shellClient(1, { output }), { command: "check" }, process.cwd())
+
+    expect(result.stdout).toContain("clipped")
+    expect(result.stdout).toContain("final compiler error")
+  })
 })
 
 function shellClient(exit: number, options?: { status?: string; output?: string }): HarnessClient {

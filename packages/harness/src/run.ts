@@ -446,7 +446,8 @@ async function writeReport(runDirectory: string, report: RunReport) {
 }
 
 function clip(value: string) {
-  return value.length > 20_000 ? `${value.slice(0, 20_000)}\n… clipped at 20000 characters` : value
+  if (value.length <= 20_000) return value
+  return `… clipped ${value.length - 20_000} leading characters\n${value.slice(value.length - 20_000)}`
 }
 
 function errorMessage(error: unknown) {
