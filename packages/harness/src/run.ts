@@ -398,6 +398,7 @@ async function runStageAttempt(
 
 function needsRepair(attempt: StageAttempt) {
   if (attempt.error === "Workflow interrupted") return false
+  if (attempt.error?.startsWith("Stage interrupted:")) return false
   if (attempt.gates.some((gate) => gate.status === "interrupted")) return false
   return attempt.error !== undefined || requiredGatesFailed(attempt)
 }
