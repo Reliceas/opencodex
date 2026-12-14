@@ -272,6 +272,8 @@ async function runStage(
         if (event.type === "session.execution.interrupted") throw new Error(`Stage interrupted: ${event.data.reason}`)
       }
     })()
+    // Cancellation can skip waitForCompletion; keep the stream rejection observed without consuming it here.
+    void completed.catch(() => undefined)
 
     try {
       if (signal?.aborted) throw interruptedError()
