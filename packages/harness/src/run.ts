@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { OpenCodeClient, TokenUsageInfo } from "@opencode/client"
-import { OpenCode } from "@opencode/sdk"
 import { loadWorkflow, renderTemplate } from "./workflow"
 import type { ModelReference } from "./model"
 import { renderReportMarkdown } from "./report"
 import type { AgentSpec, Gate, PermissionRule, Stage, Workflow } from "./workflow"
 
+const PERMISSION_REJECTED_FEEDBACK =
+  "This autonomous harness run cannot answer permission requests, so the request was rejected. Continue without this action or choose a safer alternative."
+
 export type HarnessClient = {
   readonly sessions: Pick<OpenCodeClient["session"], "create" | "get" | "prompt" | "interrupt">
   readonly events: Pick<OpenCodeClient["event"], "subscribe">
   readonly message: Pick<OpenCodeClient["message"], "list">
+  readonly shell: Pick<OpenCodeClient["shell"], "create" | "get" | "output" | "remove">
+  readonly permission: Pick<OpenCodeClient["permission"], "reply">
 }
 
 export type RunWorkflowOptions = {
@@ -22,6 +26,8 @@ export type RunWorkflowOptions = {
   /** Existing OpenCode service client. An embedded host is started when omitted. */
   readonly client?: HarnessClient
   readonly model?: ModelReference
+  /** Aborting interrupts the active stage and stops the workflow after writing its report. */
+  readonly signal?: AbortSignal
 }
 
 export type GateResult = {
@@ -76,12 +82,17 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     `${stamp}-${randomUUID().slice(0, 8)}`,
   )
   await mkdir(path.join(runDirectory, "stages"), { recursive: true })
-  await Bun.write(path.join(runDirectory, "workflow.json"), await Bun.file(options.workflow).text())
+  await writeFile(path.join(runDirectory, "workflow.json"), await readFile(options.workflow, "utf8"))
 
   const startedAt = new Date().toISOString()
   const stages: StageResult[] = []
   const workflowGates: GateResult[] = []
-  const embedded = options.client ? undefined : await OpenCode.create()
+  const embedded = options.client
+    ? undefined
+    : await (async () => {
+        const { OpenCode } = await import("@opencode/sdk")
+        return OpenCode.create()
+      })()
   const opencode = options.client ?? embedded
   if (!opencode) throw new Error("OpenCode client was not initialized")
   const report: {
@@ -116,11 +127,21 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     let failed = false
 
     for (const stage of workflow.stages) {
+      if (options.signal?.aborted) throw interruptedError()
       if (failed) {
         stages.push({ id: stage.id, title: stage.title, agent: stage.agent, status: "skipped", output: "", gates: [] })
         continue
       }
-      const result = await runStage(opencode, workflow, stage, variables, directory, runDirectory, options.model)
+      const result = await runStage(
+        opencode,
+        workflow,
+        stage,
+        variables,
+        directory,
+        runDirectory,
+        options.model,
+        options.signal,
+      )
       stages.push(result)
       variables[`stage.${stage.id}.output`] = result.output
       if (result.status === "failed" || result.gates.some((gate) => gate.status !== "passed" && !gate.optional)) {
@@ -130,7 +151,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
 
     if (!failed) {
       for (const gate of workflow.gates) {
-        const result = await executeGate(gate, directory)
+        if (options.signal?.aborted) throw interruptedError()
+        const result = await executeGate(opencode, gate, directory, options.signal)
         workflowGates.push(result)
         if (result.status !== "passed" && !result.optional) failed = true
       }
@@ -158,6 +180,7 @@ async function runStage(
   directory: string,
   runDirectory: string,
   modelOverride: RunWorkflowOptions["model"],
+  signal: AbortSignal | undefined,
 ): Promise<StageResult> {
   const spec = workflow.agents[stage.agent]
   const startedAt = new Date().toISOString()
@@ -227,6 +250,17 @@ async function runStage(
         const data = event.data
         if (typeof data !== "object" || data === null || !("sessionID" in data) || data.sessionID !== session.id)
           continue
+        if (event.type === "permission.asked") {
+          void opencode.permission
+            .reply({
+              sessionID: event.data.sessionID,
+              requestID: event.data.id,
+              decision: "reject",
+              message: PERMISSION_REJECTED_FEEDBACK,
+            })
+            .catch(() => undefined)
+          continue
+        }
         if (event.type === "session.execution.succeeded") return
         if (event.type === "session.execution.failed") throw new Error(event.data.error.message)
         if (event.type === "session.execution.interrupted") throw new Error(`Stage interrupted: ${event.data.reason}`)
@@ -235,7 +269,7 @@ async function runStage(
 
     try {
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
-      await waitForCompletion(completed, stage.timeout, () =>
+      await waitForCompletion(completed, stage.timeout, signal, () =>
         opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
       )
     } finally {
@@ -248,18 +282,19 @@ async function runStage(
     result.tokens = finalSession.tokens
     result.output = await latestAssistantText(opencode, session.id)
     result.completedAt = new Date().toISOString()
-    await Bun.write(outputFile, result.output)
-    await Bun.write(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeFile(outputFile, result.output)
+    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
 
     for (const gate of stage.gates ?? []) {
-      result.gates.push(await executeGate(gate, directory))
+      if (signal?.aborted) throw interruptedError()
+      result.gates.push(await executeGate(opencode, gate, directory, signal))
     }
     return result
   } catch (error) {
     result.status = "failed"
     result.error = errorMessage(error)
     result.completedAt = new Date().toISOString()
-    await Bun.write(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
     return result
   }
 }
@@ -293,39 +328,48 @@ async function latestAssistantText(opencode: HarnessClient, sessionID: string): 
   return response.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n")
 }
 
-export async function executeGate(gate: Gate, directory: string): Promise<GateResult> {
-  const cwd = path.resolve(directory, gate.cwd ?? ".")
+export async function executeGate(
+  opencode: HarnessClient,
+  gate: Gate,
+  directory: string,
+  signal?: AbortSignal,
+): Promise<GateResult> {
+  const location = { directory }
   const started = Date.now()
-  const command = process.platform === "win32" ? ["cmd", "/c", gate.command] : ["sh", "-c", gate.command]
   const optional = gate.optional ?? false
+  const cwd = gate.cwd ?? directory
+  let shellID: string | undefined
 
   try {
-    const child = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" })
-    let timedOut = false
-    const timer =
-      gate.timeout === undefined
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true
-            child.kill()
-          }, gate.timeout)
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),
-      child.stderr ? new Response(child.stderr).text() : Promise.resolve(""),
-    ])
-    if (timer) clearTimeout(timer)
+    const created = await opencode.shell.create({
+      location,
+      command: gate.command,
+      cwd: gate.cwd,
+      timeout: gate.timeout,
+      metadata: { harness: true },
+    })
+    shellID = created.data.id
+    let info = created.data
+    while (info.status === "running") {
+      if (signal?.aborted) throw interruptedError()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      info = (await opencode.shell.get({ id: shellID, location })).data
+    }
+    const output = await opencode.shell.output({ id: shellID, location, limit: 64_000 })
+    await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
     return {
       command: gate.command,
       cwd,
-      status: timedOut ? "timed-out" : exitCode === 0 ? "passed" : "failed",
+      status:
+        info.status === "timeout" ? "timed-out" : info.status === "exited" && info.exit === 0 ? "passed" : "failed",
       optional,
-      exitCode,
-      stdout: clip(stdout),
-      stderr: clip(stderr),
+      exitCode: info.exit,
+      stdout: clip(output.data.output),
+      stderr: "",
       durationMs: Date.now() - started,
     }
   } catch (error) {
+    if (shellID) await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
     return {
       command: gate.command,
       cwd,
@@ -342,27 +386,53 @@ export async function executeGate(gate: Gate, directory: string): Promise<GateRe
 async function waitForCompletion(
   completion: Promise<void>,
   timeout: number | undefined,
+  signal: AbortSignal | undefined,
   interrupt: () => Promise<unknown>,
 ) {
-  if (timeout === undefined) return completion
+  if (timeout === undefined && signal === undefined) return completion
   let timer: ReturnType<typeof setTimeout> | undefined
+  let removeAbortListener: (() => void) | undefined
   const timeoutError = new Error(`Stage timed out after ${timeout}ms`)
-  const expires = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(timeoutError), timeout)
-  })
+  const abortError = interruptedError()
+  const waiting = [completion]
+  if (timeout !== undefined) {
+    waiting.push(
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timeoutError), timeout)
+      }),
+    )
+  }
+  if (signal) {
+    waiting.push(
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) {
+          reject(abortError)
+          return
+        }
+        const listener = () => reject(abortError)
+        signal.addEventListener("abort", listener, { once: true })
+        removeAbortListener = () => signal.removeEventListener("abort", listener)
+      }),
+    )
+  }
   try {
-    await Promise.race([completion, expires])
+    await Promise.race(waiting)
   } catch (error) {
-    if (error === timeoutError) void interrupt().catch(() => undefined)
+    if (error === timeoutError || error === abortError) await interrupt().catch(() => undefined)
     throw error
   } finally {
     if (timer) clearTimeout(timer)
+    removeAbortListener?.()
   }
 }
 
+function interruptedError() {
+  return new Error("Workflow interrupted")
+}
+
 async function writeReport(runDirectory: string, report: RunReport) {
-  await Bun.write(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
-  await Bun.write(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
+  await writeFile(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
+  await writeFile(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
 }
 
 function clip(value: string) {

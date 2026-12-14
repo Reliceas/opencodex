@@ -7,8 +7,9 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - declarative multi-stage workflows (`plan → implement → review`)
 - explicit permission presets per role
 - template variables for passing stage outputs forward
-- shell quality gates after stages or the whole run
+- quality gates executed through the same OpenCode service after stages or the whole run
 - per-stage execution timeouts with session interruption
+- cancellation propagation: interrupting the CLI interrupts the active session and gate
 - durable artifacts: final report, cost/token metrics, stage outputs and event traces
 - a small API and CLI that can be embedded in other tools
 
@@ -90,7 +91,9 @@ Unknown variables fail validation before the stage starts.
 | `workspace-write` | read-only tools plus `edit` and unrestricted `shell`     |
 | `unrestricted`    | allows every action on every resource                    |
 
-`workspace-write` is autonomous but not sandboxed: shell access can still modify the machine. Use custom permission rules for stricter workflows.
+`workspace-write` is autonomous but not sandboxed: shell access can still modify the machine. Use custom permission rules for stricter workflows. Because harness runs are non-interactive, `ask` permission requests are automatically rejected with feedback to the agent.
+
+Quality gates are trusted workflow-author commands executed through the OpenCode shell service; agent permission presets do not constrain them.
 
 ## Artifacts
 
@@ -132,7 +135,7 @@ This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
 - workflow definitions are JSON, not YAML
-- retries, cost budgets and human approval gates are not implemented yet
+- retries, cost budgets and human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
 
 ## Roadmap
