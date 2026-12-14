@@ -1,6 +1,6 @@
-# OpenCode Harness
+# OpenCodex Harness
 
-Experimental autonomous coding-workflow harness built on OpenCode.
+Experimental autonomous coding-workflow harness built on OpenCode/OpenCodex.
 
 OpenCode already provides model access, tools, agents, permissions and session execution. The harness adds the missing outer loop for repeatable engineering work:
 

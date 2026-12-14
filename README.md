@@ -59,4 +59,4 @@ bun run check         # lint + typecheck
 
 ## Upstream
 
-Synced from `anomalyco/opencode` (MIT). All credit for the agent, TUI and protocol goes to the opencode authors; see `LICENSE`.
+Synced from [`sst/opencode`](https://github.com/sst/opencode) (MIT). All credit for the agent, TUI and protocol goes to the opencode authors; see `LICENSE`.
