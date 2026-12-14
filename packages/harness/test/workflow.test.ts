@@ -1,0 +1,122 @@
+import { describe, expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
+import { parseModelReference } from "../src/model"
+import { renderReportMarkdown } from "../src/report"
+import { executeGate } from "../src/run"
+import { loadWorkflow, parseWorkflow, renderTemplate, WorkflowError } from "../src/workflow"
+
+describe("workflow", () => {
+  test("loads the autonomous feature example", async () => {
+    const workflow = await loadWorkflow(fileURLToPath(new URL("../examples/autonomous-feature.json", import.meta.url)))
+
+    expect(workflow.name).toBe("autonomous-feature")
+    expect(workflow.stages.map((stage) => stage.id)).toEqual(["plan", "implement", "review"])
+    expect(workflow.agents.planner.permissions).toBe("read-only")
+  })
+
+  test("renders task and stage variables", () => {
+    const rendered = renderTemplate("Task: {{task}}\nPlan: {{ stage.plan.output }}", {
+      task: "add tests",
+      "stage.plan.output": "1. inspect\n2. edit",
+    })
+
+    expect(rendered).toBe("Task: add tests\nPlan: 1. inspect\n2. edit")
+  })
+
+  test("rejects an unknown stage agent", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: {},
+        stages: [{ id: "plan", agent: "missing", prompt: "hello" }],
+      }),
+    ).toThrow(WorkflowError)
+  })
+
+  test("rejects unsafe stage ids", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "../escape", agent: "build", prompt: "hello" }],
+      }),
+    ).toThrow(WorkflowError)
+  })
+
+  test("rejects unknown fields", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: { permission: "read-only" } },
+        stages: [{ id: "plan", agent: "build", prompt: "hello" }],
+      }),
+    ).toThrow("unknown field")
+  })
+})
+
+describe("model references", () => {
+  test("parses provider, model and variant", () => {
+    expect(parseModelReference("openai/gpt-5#high")).toEqual({ providerID: "openai", id: "gpt-5", variant: "high" })
+  })
+
+  test("rejects a missing provider separator", () => {
+    expect(() => parseModelReference("gpt-5")).toThrow("provider/model")
+  })
+})
+
+describe("run reports", () => {
+  test("renders stage and gate summaries", () => {
+    const markdown = renderReportMarkdown({
+      id: "run",
+      workflow: "autonomous-feature",
+      task: "add tests",
+      directory: "project",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:01:00.000Z",
+      runDirectory: "artifacts/run",
+      stages: [
+        {
+          id: "plan",
+          agent: "planner",
+          status: "passed",
+          output: "plan",
+          sessionID: "session-1",
+          cost: 0.0123,
+          tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          gates: [],
+        },
+      ],
+      gates: [
+        {
+          command: "bun test",
+          cwd: "project",
+          status: "passed",
+          optional: false,
+          stdout: "",
+          stderr: "",
+          durationMs: 1,
+        },
+      ],
+    })
+
+    expect(markdown).toContain("| plan | passed | planner | $0.0123 | 10/20/0 | session-1 |  |")
+    expect(markdown).toContain("| workflow | bun test | passed |  |")
+  })
+})
+
+describe("quality gates", () => {
+  test("passes a zero-exit command", async () => {
+    const result = await executeGate({ command: "exit 0", timeout: 5_000 }, process.cwd())
+
+    expect(result.status).toBe("passed")
+    expect(result.exitCode).toBe(0)
+  })
+
+  test("fails a non-zero-exit command", async () => {
+    const result = await executeGate({ command: "exit 7", timeout: 5_000 }, process.cwd())
+
+    expect(result.status).toBe("failed")
+    expect(result.exitCode).toBe(7)
+  })
+})

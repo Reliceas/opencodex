@@ -67,6 +67,7 @@
         "@clack/prompts": "1.0.0-alpha.1",
         "@effect/platform-node": "catalog:",
         "@opencode/client": "workspace:*",
+        "@opencode/harness": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/pty": "0.6.1",
         "@opencode/schema": "workspace:*",
@@ -318,6 +319,22 @@
         "@types/node": "catalog:",
         "@typescript/native": "catalog:",
         "typescript": "catalog:",
+      },
+    },
+    "packages/harness": {
+      "name": "@opencode/harness",
+      "version": "0.1.0",
+      "bin": {
+        "opencode-harness": "./src/cli.ts",
+      },
+      "dependencies": {
+        "@opencode/client": "workspace:*",
+        "@opencode/sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "@typescript/native": "catalog:",
       },
     },
     "packages/http-recorder": {
@@ -1514,6 +1531,8 @@
     "@opencode/data-server": ["@opencode/data-server@workspace:packages/data/server"],
 
     "@opencode/files": ["@opencode/files@workspace:services/files"],
+
+    "@opencode/harness": ["@opencode/harness@workspace:packages/harness"],
 
     "@opencode/http-recorder": ["@opencode/http-recorder@workspace:packages/http-recorder"],
 

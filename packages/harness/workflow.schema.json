@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opencode.ai/schemas/harness-workflow.json",
+  "title": "OpenCode Harness Workflow",
+  "type": "object",
+  "required": ["name", "agents", "stages"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "default": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "agents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "OpenCode agent id, for example plan or build"
+          },
+          "model": {
+            "type": "object",
+            "required": ["id", "providerID"],
+            "properties": {
+              "id": { "type": "string" },
+              "providerID": { "type": "string" },
+              "variant": { "type": "string" }
+            },
+            "additionalProperties": false
+          },
+          "permissions": {
+            "oneOf": [
+              { "enum": ["read-only", "workspace-write", "unrestricted"] },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["action", "resource", "effect"],
+                  "properties": {
+                    "action": { "type": "string" },
+                    "resource": { "type": "string" },
+                    "effect": { "enum": ["allow", "deny", "ask"] }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "agent", "prompt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-_]*$"
+          },
+          "title": { "type": "string" },
+          "agent": { "type": "string" },
+          "prompt": { "type": "string" },
+          "timeout": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Milliseconds before the stage execution is interrupted"
+          },
+          "gates": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/gate" }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "gates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/gate" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "gate": {
+      "type": "object",
+      "required": ["command"],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string" },
+        "timeout": { "type": "integer", "exclusiveMinimum": 0 },
+        "optional": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    }
+  }
+}

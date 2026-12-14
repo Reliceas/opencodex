@@ -1,0 +1,212 @@
+export type PermissionPreset = "read-only" | "workspace-write" | "unrestricted"
+
+export type PermissionRule = {
+  readonly action: string
+  readonly resource: string
+  readonly effect: "allow" | "deny" | "ask"
+}
+
+export type AgentSpec = {
+  /** OpenCode agent id, for example `plan` or `build`. */
+  readonly agent?: string
+  readonly model?: {
+    readonly id: string
+    readonly providerID: string
+    readonly variant?: string
+  }
+  readonly permissions?: PermissionPreset | ReadonlyArray<PermissionRule>
+}
+
+export type Gate = {
+  readonly command: string
+  /** Relative to the target directory unless absolute. */
+  readonly cwd?: string
+  /** Milliseconds before the command is killed. */
+  readonly timeout?: number
+  /** Optional gates are recorded but do not fail the run. */
+  readonly optional?: boolean
+}
+
+export type Stage = {
+  readonly id: string
+  readonly title?: string
+  /** Key in the workflow's `agents` object. */
+  readonly agent: string
+  readonly prompt: string
+  /** Milliseconds before the stage execution is interrupted. */
+  readonly timeout?: number
+  readonly gates?: ReadonlyArray<Gate>
+}
+
+export type Workflow = {
+  readonly version: 1
+  readonly name: string
+  readonly description?: string
+  readonly agents: Readonly<Record<string, AgentSpec>>
+  readonly stages: ReadonlyArray<Stage>
+  readonly gates: ReadonlyArray<Gate>
+}
+
+export class WorkflowError extends Error {
+  override readonly name = "WorkflowError"
+}
+
+export async function loadWorkflow(file: string): Promise<Workflow> {
+  const text = await Bun.file(file).text()
+  return parseWorkflow(JSON.parse(text) as unknown)
+}
+
+export function parseWorkflow(input: unknown): Workflow {
+  const root = object(input, "workflow")
+  assertKeys(root, ["$schema", "version", "name", "description", "agents", "stages", "gates"], "workflow")
+  const version = root.version ?? 1
+  if (version !== 1) throw new WorkflowError(`workflow.version must be 1`)
+
+  const agentsInput = root.agents === undefined ? {} : object(root.agents, "workflow.agents")
+  const agents = Object.fromEntries(
+    Object.entries(agentsInput).map(([name, value]) => [name, parseAgent(value, `workflow.agents.${name}`)]),
+  )
+  const stagesValue = array(root.stages, "workflow.stages")
+  if (stagesValue.length === 0) throw new WorkflowError("workflow.stages must contain at least one stage")
+
+  const stages = stagesValue.map((stage, index) => parseStage(stage, `workflow.stages[${index}]`))
+  const ids = new Set<string>()
+  for (const stage of stages) {
+    if (ids.has(stage.id)) throw new WorkflowError(`Duplicate stage id: ${stage.id}`)
+    ids.add(stage.id)
+    if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
+  }
+
+  return {
+    version: 1,
+    name: requiredString(root.name, "workflow.name"),
+    description: optionalString(root.description, "workflow.description"),
+    agents,
+    stages,
+    gates: parseGates(root.gates, "workflow.gates"),
+  }
+}
+
+export function renderTemplate(template: string, variables: Readonly<Record<string, string>>): string {
+  return template.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (match, key: string) => {
+    const value = variables[key]
+    if (value === undefined) throw new WorkflowError(`Missing template variable: ${key}`)
+    return value
+  })
+}
+
+function parseAgent(input: unknown, path: string): AgentSpec {
+  const value = object(input, path)
+  assertKeys(value, ["agent", "model", "permissions"], path)
+  const permissions =
+    value.permissions === undefined ? undefined : parsePermissions(value.permissions, `${path}.permissions`)
+  const model =
+    value.model === undefined
+      ? undefined
+      : (() => {
+          const raw = object(value.model, `${path}.model`)
+          assertKeys(raw, ["id", "providerID", "variant"], `${path}.model`)
+          return {
+            id: requiredString(raw.id, `${path}.model.id`),
+            providerID: requiredString(raw.providerID, `${path}.model.providerID`),
+            variant: optionalString(raw.variant, `${path}.model.variant`),
+          }
+        })()
+  return {
+    agent: optionalString(value.agent, `${path}.agent`),
+    model,
+    permissions,
+  }
+}
+
+function parseStage(input: unknown, path: string): Stage {
+  const value = object(input, path)
+  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "gates"], path)
+  const id = requiredString(value.id, `${path}.id`)
+  if (!/^[a-z0-9][a-z0-9-_]*$/.test(id)) {
+    throw new WorkflowError(`${path}.id must use lowercase letters, numbers, hyphens or underscores`)
+  }
+  return {
+    id,
+    title: optionalString(value.title, `${path}.title`),
+    agent: requiredString(value.agent, `${path}.agent`),
+    prompt: requiredString(value.prompt, `${path}.prompt`),
+    timeout: value.timeout === undefined ? undefined : positiveInteger(value.timeout, `${path}.timeout`),
+    gates: parseGates(value.gates, `${path}.gates`),
+  }
+}
+
+function parseGates(input: unknown, path: string): ReadonlyArray<Gate> {
+  if (input === undefined) return []
+  return array(input, path).map((entry, index) => {
+    const gatePath = `${path}[${index}]`
+    const gate = object(entry, gatePath)
+    assertKeys(gate, ["command", "cwd", "timeout", "optional"], gatePath)
+    const timeout = gate.timeout === undefined ? undefined : positiveInteger(gate.timeout, `${gatePath}.timeout`)
+    return {
+      command: requiredString(gate.command, `${gatePath}.command`),
+      cwd: optionalString(gate.cwd, `${gatePath}.cwd`),
+      timeout,
+      optional: optionalBoolean(gate.optional, `${gatePath}.optional`),
+    }
+  })
+}
+
+function parsePermissions(input: unknown, path: string): PermissionPreset | ReadonlyArray<PermissionRule> {
+  if (input === "read-only" || input === "workspace-write" || input === "unrestricted") return input
+  if (!Array.isArray(input)) throw new WorkflowError(`${path} must be a preset or an array of permission rules`)
+  return input.map((entry, index) => {
+    const rulePath = `${path}[${index}]`
+    const rule = object(entry, rulePath)
+    assertKeys(rule, ["action", "resource", "effect"], rulePath)
+    const effect = rule.effect
+    if (effect !== "allow" && effect !== "deny" && effect !== "ask") {
+      throw new WorkflowError(`${rulePath}.effect must be allow, deny or ask`)
+    }
+    return {
+      action: requiredString(rule.action, `${rulePath}.action`),
+      resource: requiredString(rule.resource, `${rulePath}.resource`),
+      effect,
+    }
+  })
+}
+
+function assertKeys(input: Record<string, unknown>, allowed: ReadonlyArray<string>, path: string) {
+  const unknown = Object.keys(input).filter((key) => !allowed.includes(key))
+  if (unknown.length > 0) throw new WorkflowError(`${path} has unknown field: ${unknown.join(", ")}`)
+}
+
+function object(input: unknown, path: string): Record<string, unknown> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new WorkflowError(`${path} must be an object`)
+  }
+  return input as Record<string, unknown>
+}
+
+function array(input: unknown, path: string): ReadonlyArray<unknown> {
+  if (!Array.isArray(input)) throw new WorkflowError(`${path} must be an array`)
+  return input
+}
+
+function requiredString(input: unknown, path: string): string {
+  if (typeof input !== "string" || input.trim() === "") throw new WorkflowError(`${path} must be a non-empty string`)
+  return input
+}
+
+function optionalString(input: unknown, path: string): string | undefined {
+  if (input === undefined) return undefined
+  return requiredString(input, path)
+}
+
+function optionalBoolean(input: unknown, path: string): boolean | undefined {
+  if (input === undefined) return undefined
+  if (typeof input !== "boolean") throw new WorkflowError(`${path} must be a boolean`)
+  return input
+}
+
+function positiveInteger(input: unknown, path: string): number {
+  if (typeof input !== "number" || !Number.isInteger(input) || input <= 0) {
+    throw new WorkflowError(`${path} must be a positive integer`)
+  }
+  return input
+}

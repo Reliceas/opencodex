@@ -1,0 +1,68 @@
+#!/usr/bin/env bun
+
+import path from "node:path"
+import { parseModelReference } from "./model"
+import { runWorkflow } from "./run"
+import { loadWorkflow } from "./workflow"
+
+const args = process.argv.slice(2)
+const command = args[0]
+
+try {
+  if (command === "validate") {
+    const file = args[1]
+    if (!file) throw new Error("Usage: opencode-harness validate <workflow.json>")
+    const workflow = await loadWorkflow(path.resolve(file))
+    console.log(`valid: ${workflow.name} (${workflow.stages.length} stages)`)
+  } else if (command === "run") {
+    const file = args[1]
+    if (!file)
+      throw new Error(
+        "Usage: opencode-harness run <workflow.json> --task <task> [--directory <dir>] [--artifacts <dir>]",
+      )
+    const options = parseRunOptions(args.slice(2))
+    const report = await runWorkflow({
+      workflow: path.resolve(file),
+      task: options.task,
+      directory: options.directory,
+      artifacts: options.artifacts,
+      model: options.model,
+    })
+    console.log(`${report.status}: ${path.join(report.runDirectory, "run.json")}`)
+    if (report.status !== "passed") process.exitCode = 1
+  } else {
+    console.log(`opencode-harness
+
+Usage:
+  opencode-harness validate <workflow.json>
+  opencode-harness run <workflow.json> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
+
+Example:
+  bun run packages/harness/src/cli.ts run packages/harness/examples/autonomous-feature.json --task "add a small cli utility" --directory .`)
+    if (command !== undefined && command !== "--help" && command !== "-h") process.exitCode = 1
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
+}
+
+function parseRunOptions(args: ReadonlyArray<string>) {
+  const values: { task?: string; directory?: string; artifacts?: string; model?: string } = {}
+  for (let index = 0; index < args.length; index += 2) {
+    const key = args[index]
+    const value = args[index + 1]
+    if (value === undefined) throw new Error(`Missing value for ${key}`)
+    if (key === "--task") values.task = value
+    else if (key === "--directory") values.directory = value
+    else if (key === "--artifacts") values.artifacts = value
+    else if (key === "--model") values.model = value
+    else throw new Error(`Unknown option: ${key}`)
+  }
+  if (!values.task) throw new Error("Missing required --task")
+  return {
+    task: values.task,
+    directory: values.directory,
+    artifacts: values.artifacts,
+    model: values.model ? parseModelReference(values.model) : undefined,
+  }
+}
