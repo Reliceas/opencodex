@@ -142,7 +142,7 @@ describe("quality gates", () => {
     expect(result.exitCode).toBe(7)
   })
 
-  test("propagates cancellation instead of reporting an optional gate failure", async () => {
+  test("records cancellation instead of reporting an optional gate failure", async () => {
     const controller = new AbortController()
     const pending = executeGate(
       shellClient(0, { status: "running" }),
@@ -151,8 +151,10 @@ describe("quality gates", () => {
       controller.signal,
     )
     controller.abort()
+    const result = await pending
 
-    await expect(pending).rejects.toThrow("Workflow interrupted")
+    expect(result.status).toBe("interrupted")
+    expect(result.error).toBe("Workflow interrupted")
   })
 
   test("keeps failure diagnostics at the end of verbose output", async () => {

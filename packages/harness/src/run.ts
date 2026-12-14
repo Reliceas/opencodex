@@ -35,7 +35,7 @@ export type RunWorkflowOptions = {
 export type GateResult = {
   readonly command: string
   readonly cwd: string
-  readonly status: "passed" | "failed" | "timed-out"
+  readonly status: "passed" | "failed" | "timed-out" | "interrupted"
   readonly optional: boolean
   readonly exitCode?: number
   readonly stdout: string
@@ -146,7 +146,10 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
       )
       stages.push(result)
       variables[`stage.${stage.id}.output`] = result.output
-      if (result.status === "failed" || result.gates.some((gate) => gate.status !== "passed" && !gate.optional)) {
+      if (
+        result.status === "failed" ||
+        result.gates.some((gate) => gate.status === "interrupted" || (gate.status !== "passed" && !gate.optional))
+      ) {
         failed = true
       }
     }
@@ -156,11 +159,18 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         if (options.signal?.aborted) throw interruptedError()
         const result = await executeGate(opencode, gate, directory, options.signal)
         workflowGates.push(result)
+        if (result.status === "interrupted") throw interruptedError()
         if (result.status !== "passed" && !result.optional) failed = true
       }
     }
 
     report.status = failed ? "failed" : "passed"
+    report.completedAt = new Date().toISOString()
+    await writeReport(runDirectory, report)
+    return report
+  } catch (error) {
+    if (!(error instanceof WorkflowInterruptedError)) throw error
+    report.status = "failed"
     report.completedAt = new Date().toISOString()
     await writeReport(runDirectory, report)
     return report
@@ -296,7 +306,9 @@ async function runStage(
 
     for (const gate of stage.gates ?? []) {
       if (signal?.aborted) throw interruptedError()
-      result.gates.push(await executeGate(opencode, gate, directory, signal))
+      const gateResult = await executeGate(opencode, gate, directory, signal)
+      result.gates.push(gateResult)
+      if (gateResult.status === "interrupted") throw interruptedError()
     }
     return result
   } catch (error) {
@@ -379,11 +391,10 @@ export async function executeGate(
     }
   } catch (error) {
     if (shellID) await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
-    if (error instanceof WorkflowInterruptedError) throw error
     return {
       command: gate.command,
       cwd,
-      status: "failed",
+      status: error instanceof WorkflowInterruptedError ? "interrupted" : "failed",
       optional,
       stdout: "",
       stderr: "",
