@@ -141,13 +141,26 @@ describe("quality gates", () => {
     expect(result.status).toBe("failed")
     expect(result.exitCode).toBe(7)
   })
+
+  test("propagates cancellation instead of reporting an optional gate failure", async () => {
+    const controller = new AbortController()
+    const pending = executeGate(
+      shellClient(0, { status: "running" }),
+      { command: "sleep 60", optional: true },
+      process.cwd(),
+      controller.signal,
+    )
+    controller.abort()
+
+    await expect(pending).rejects.toThrow("Workflow interrupted")
+  })
 })
 
-function shellClient(exit: number): HarnessClient {
+function shellClient(exit: number, options?: { status?: string; output?: string }): HarnessClient {
   const location = { directory: process.cwd() }
   const data = {
     id: "shell-test",
-    status: "exited",
+    status: options?.status ?? "exited",
     command: "exit",
     cwd: process.cwd(),
     shell: "test",
@@ -160,7 +173,11 @@ function shellClient(exit: number): HarnessClient {
     shell: {
       create: () => Promise.resolve({ location, data }),
       get: () => Promise.resolve({ location, data }),
-      output: () => Promise.resolve({ location, data: { output: "", cursor: 0, size: 0, truncated: false } }),
+      output: () =>
+        Promise.resolve({
+          location,
+          data: { output: options?.output ?? "", cursor: 0, size: 0, truncated: false },
+        }),
       remove: () => Promise.resolve(),
     },
   }

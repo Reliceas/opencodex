@@ -10,6 +10,8 @@ import type { AgentSpec, Gate, PermissionRule, Stage, Workflow } from "./workflo
 const PERMISSION_REJECTED_FEEDBACK =
   "This autonomous harness run cannot answer permission requests, so the request was rejected. Continue without this action or choose a safer alternative."
 
+class WorkflowInterruptedError extends Error {}
+
 export type HarnessClient = {
   readonly sessions: Pick<OpenCodeClient["session"], "create" | "get" | "prompt" | "interrupt">
   readonly events: Pick<OpenCodeClient["event"], "subscribe">
@@ -375,6 +377,7 @@ export async function executeGate(
     }
   } catch (error) {
     if (shellID) await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
+    if (error instanceof WorkflowInterruptedError) throw error
     return {
       command: gate.command,
       cwd,
@@ -432,7 +435,7 @@ async function waitForCompletion(
 }
 
 function interruptedError() {
-  return new Error("Workflow interrupted")
+  return new WorkflowInterruptedError("Workflow interrupted")
 }
 
 async function writeReport(runDirectory: string, report: RunReport) {
