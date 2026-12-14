@@ -278,20 +278,7 @@ async function runStageAttempt(
   const suffix = maxAttempts === 1 ? "" : `.attempt-${index}`
   const outputFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.md`)
   const traceFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.events.json`)
-  const result: {
-    index: number
-    sessionID?: string
-    startedAt: string
-    completedAt?: string
-    prompt?: string
-    cost?: number
-    tokens?: TokenUsageInfo
-    output: string
-    outputFile?: string
-    traceFile?: string
-    gates: GateResult[]
-    error?: string
-  } = {
+  const result: MutableStageAttempt = {
     index,
     startedAt,
     output: "",
@@ -372,10 +359,7 @@ async function runStageAttempt(
       await events.return?.()
     }
 
-    const finalSession = await opencode.sessions.get({ sessionID: session.id })
-    result.cost = finalSession.cost
-    result.tokens = finalSession.tokens
-    result.output = await latestAssistantText(opencode, session.id)
+    await collectSessionOutcome(opencode, session.id, result)
     result.completedAt = new Date().toISOString()
     await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
@@ -389,11 +373,24 @@ async function runStageAttempt(
     return result
   } catch (error) {
     result.error = errorMessage(error)
+    if (result.sessionID) await collectSessionOutcome(opencode, result.sessionID, result).catch(() => undefined)
     result.completedAt = new Date().toISOString()
     await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
     return result
   }
+}
+
+
+type MutableStageAttempt = {
+  -readonly [K in keyof StageAttempt]: K extends "gates" ? GateResult[] : StageAttempt[K]
+}
+
+async function collectSessionOutcome(opencode: HarnessClient, sessionID: string, result: MutableStageAttempt) {
+  const finalSession = await opencode.sessions.get({ sessionID })
+  result.cost = finalSession.cost
+  result.tokens = finalSession.tokens
+  result.output = await latestAssistantText(opencode, sessionID)
 }
 
 function needsRepair(attempt: StageAttempt) {

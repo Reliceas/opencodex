@@ -700,3 +700,118 @@ test("does not retry after the user interrupts a stage", async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("preserves output and usage from a failed attempt for repair feedback", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-failure-output-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "failure-output-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 2 }],
+      }),
+    )
+
+    const prompts: string[] = []
+    const location = { directory: root }
+    let created = 0
+    let currentSession = ""
+    const scripted = {
+      sessions: {
+        create: () => {
+          created += 1
+          currentSession = `session-${created}`
+          return Promise.resolve({
+            id: currentSession,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: input.sessionID === "session-1" ? 0.01 : 0.02,
+            tokens:
+              input.sessionID === "session-1"
+                ? { input: 5, output: 7, reasoning: 0, cache: { read: 0, write: 0 } }
+                : { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            if (currentSession === "session-1") {
+              yield {
+                type: "session.execution.failed",
+                created: 2,
+                data: { sessionID: currentSession, error: { type: "provider", message: "provider exploded" } },
+              }
+              return
+            }
+            yield { type: "session.execution.succeeded", created: 2, data: { sessionID: currentSession } }
+          },
+        }),
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [
+                  {
+                    type: "text",
+                    text: input.sessionID === "session-1" ? "partial implementation" : "repaired implementation",
+                  },
+                ],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements the surfaces exercised by a failed attempt and its successful repair.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain("partial implementation")
+    const stage = report.stages[0]
+    expect(stage?.attempts[0]?.output).toBe("partial implementation")
+    expect(stage?.attempts[0]?.cost).toBe(0.01)
+    expect(stage?.attempts[0]?.tokens?.input).toBe(5)
+    expect(stage?.cost).toBe(0.03)
+    expect(stage?.tokens?.input).toBe(15)
+    expect(stage?.tokens?.output).toBe(27)
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.attempt-1.md")).text()).toBe(
+      "partial implementation",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
