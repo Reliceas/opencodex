@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import { parseModelReference } from "../src/model"
 import { renderReportMarkdown } from "../src/report"
 import { executeGate } from "../src/run"
+import type { HarnessClient } from "../src/run"
 import { loadWorkflow, parseWorkflow, renderTemplate, WorkflowError } from "../src/workflow"
 
 describe("workflow", () => {
@@ -51,6 +52,27 @@ describe("workflow", () => {
         stages: [{ id: "plan", agent: "build", prompt: "hello" }],
       }),
     ).toThrow("unknown field")
+  })
+
+  test("rejects references to unknown or incomplete stages", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "Use {{stage.plan.output}}" }],
+      }),
+    ).toThrow("unknown stage output")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "plan", agent: "build", prompt: "Use {{stage.review.output}}" },
+          { id: "review", agent: "build", prompt: "review" },
+        ],
+      }),
+    ).toThrow("before that stage has completed")
   })
 })
 
@@ -107,16 +129,41 @@ describe("run reports", () => {
 
 describe("quality gates", () => {
   test("passes a zero-exit command", async () => {
-    const result = await executeGate({ command: "exit 0", timeout: 5_000 }, process.cwd())
+    const result = await executeGate(shellClient(0), { command: "exit 0", timeout: 5_000 }, process.cwd())
 
     expect(result.status).toBe("passed")
     expect(result.exitCode).toBe(0)
   })
 
   test("fails a non-zero-exit command", async () => {
-    const result = await executeGate({ command: "exit 7", timeout: 5_000 }, process.cwd())
+    const result = await executeGate(shellClient(7), { command: "exit 7", timeout: 5_000 }, process.cwd())
 
     expect(result.status).toBe("failed")
     expect(result.exitCode).toBe(7)
   })
 })
+
+function shellClient(exit: number): HarnessClient {
+  const location = { directory: process.cwd() }
+  const data = {
+    id: "shell-test",
+    status: "exited",
+    command: "exit",
+    cwd: process.cwd(),
+    shell: "test",
+    file: "output",
+    exit,
+    metadata: {},
+    time: { started: 1, completed: 2 },
+  }
+  const client = {
+    shell: {
+      create: () => Promise.resolve({ location, data }),
+      get: () => Promise.resolve({ location, data }),
+      output: () => Promise.resolve({ location, data: { output: "", cursor: 0, size: 0, truncated: false } }),
+      remove: () => Promise.resolve(),
+    },
+  }
+  // SAFETY: only the shell surface is used by executeGate; the test does not need unrelated harness client namespaces.
+  return client as unknown as HarnessClient
+}

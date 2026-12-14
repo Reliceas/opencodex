@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+
 export type PermissionPreset = "read-only" | "workspace-write" | "unrestricted"
 
 export type PermissionRule = {
@@ -52,8 +54,7 @@ export class WorkflowError extends Error {
 }
 
 export async function loadWorkflow(file: string): Promise<Workflow> {
-  const text = await Bun.file(file).text()
-  return parseWorkflow(JSON.parse(text) as unknown)
+  return parseWorkflow(JSON.parse(await readFile(file, "utf8")) as unknown)
 }
 
 export function parseWorkflow(input: unknown): Workflow {
@@ -76,6 +77,7 @@ export function parseWorkflow(input: unknown): Workflow {
     ids.add(stage.id)
     if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
   }
+  validateTemplateReferences(stages)
 
   return {
     version: 1,
@@ -93,6 +95,25 @@ export function renderTemplate(template: string, variables: Readonly<Record<stri
     if (value === undefined) throw new WorkflowError(`Missing template variable: ${key}`)
     return value
   })
+}
+
+function validateTemplateReferences(stages: ReadonlyArray<Stage>) {
+  for (const [index, stage] of stages.entries()) {
+    for (const key of templateKeys(stage.prompt)) {
+      if (key === "task" || key === "run.directory" || key === "workflow.name") continue
+      const match = /^stage\.([a-z0-9][a-z0-9-_]*)\.output$/.exec(key)
+      if (!match) throw new WorkflowError(`Stage ${stage.id} uses unknown template variable: ${key}`)
+      const referenced = stages.findIndex((candidate) => candidate.id === match[1])
+      if (referenced === -1) throw new WorkflowError(`Stage ${stage.id} references unknown stage output: ${match[1]}`)
+      if (referenced >= index) {
+        throw new WorkflowError(`Stage ${stage.id} references ${match[1]} before that stage has completed`)
+      }
+    }
+  }
+}
+
+function templateKeys(template: string) {
+  return [...template.matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((match) => match[1])
 }
 
 function parseAgent(input: unknown, path: string): AgentSpec {
