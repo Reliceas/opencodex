@@ -9,6 +9,8 @@ import type { AgentSpec, Gate, PermissionRule, Stage, Workflow } from "./workflo
 
 const PERMISSION_REJECTED_FEEDBACK =
   "This autonomous harness run cannot answer permission requests, so the request was rejected. Continue without this action or choose a safer alternative."
+const EXECUTION_CLEANUP_GRACE_MS = 5_000
+const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 
 class WorkflowInterruptedError extends Error {}
 
@@ -395,6 +397,7 @@ async function collectSessionOutcome(opencode: HarnessClient, sessionID: string,
 
 function needsRepair(attempt: StageAttempt) {
   if (attempt.error === "Workflow interrupted") return false
+  if (attempt.error === EXECUTION_CLEANUP_INCOMPLETE) return false
   if (attempt.error?.startsWith("Stage interrupted:")) return false
   if (attempt.gates.some((gate) => gate.status === "interrupted")) return false
   return attempt.error !== undefined || requiredGatesFailed(attempt)
@@ -576,10 +579,46 @@ async function waitForCompletion(
     if (error === timeoutError) {
       await interrupt().catch(() => undefined)
       // The terminal execution event is published after runner cleanup; a repair must not overlap it.
-      await completion.catch(() => undefined)
+      await waitForExecutionCleanup(completion, signal)
     }
     if (error === abortError) await interrupt().catch(() => undefined)
     throw error
+  } finally {
+    if (timer) clearTimeout(timer)
+    removeAbortListener?.()
+  }
+}
+
+async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortSignal | undefined) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let removeAbortListener: (() => void) | undefined
+  const cleanupError = new Error(EXECUTION_CLEANUP_INCOMPLETE)
+  const abortError = interruptedError()
+  const settled = completion.then(
+    () => true,
+    () => true,
+  )
+  const waiting: ReadonlyArray<Promise<unknown>> = [
+    settled,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(cleanupError), EXECUTION_CLEANUP_GRACE_MS)
+    }),
+    ...(signal
+      ? [
+          new Promise<never>((_, reject) => {
+            if (signal.aborted) {
+              reject(abortError)
+              return
+            }
+            const listener = () => reject(abortError)
+            signal.addEventListener("abort", listener, { once: true })
+            removeAbortListener = () => signal.removeEventListener("abort", listener)
+          }),
+        ]
+      : []),
+  ]
+  try {
+    await Promise.race(waiting)
   } finally {
     if (timer) clearTimeout(timer)
     removeAbortListener?.()

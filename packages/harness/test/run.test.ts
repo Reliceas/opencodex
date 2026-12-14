@@ -815,3 +815,79 @@ test("preserves output and usage from a failed attempt for repair feedback", asy
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("aborting while timeout cleanup is pending still writes the report", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-cleanup-abort-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "cleanup-abort-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 2, timeout: 20 }],
+      }),
+    )
+
+    const prompts: string[] = []
+    const controller = new AbortController()
+    const location = { directory: root }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-cleanup-abort",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: () => {
+          controller.abort()
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: (input?: { readonly signal?: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await new Promise<void>((resolve) => input?.signal?.addEventListener("abort", () => resolve(), { once: true }))
+          },
+        }),
+      },
+      message: { list: () => Promise.resolve({ data: [], cursor: {} }) },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements the surfaces reached before timeout cleanup is externally aborted.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+      signal: controller.signal,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(prompts).toHaveLength(1)
+    expect(report.stages[0]?.attempts).toHaveLength(1)
+    expect(report.stages[0]?.error).toBe("Workflow interrupted")
+    expect(JSON.parse(await Bun.file(path.join(report.runDirectory, "run.json")).text()).status).toBe("failed")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
