@@ -234,6 +234,10 @@ async function runStage(
       },
     })
     result.sessionID = session.id
+    if (signal?.aborted) {
+      await opencode.sessions.interrupt({ sessionID: session.id, resume: false }).catch(() => undefined)
+      throw interruptedError()
+    }
 
     const controller = new AbortController()
     const events = opencode.events.subscribe({ signal: controller.signal })[Symbol.asyncIterator]()
@@ -268,6 +272,7 @@ async function runStage(
     })()
 
     try {
+      if (signal?.aborted) throw interruptedError()
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
       await waitForCompletion(completed, stage.timeout, signal, () =>
         opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
