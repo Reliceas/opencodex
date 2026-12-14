@@ -504,3 +504,120 @@ test("retries a failed quality gate with repair feedback and records both attemp
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("waits for timed-out execution cleanup before starting a repair", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-timeout-cleanup-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "timeout-cleanup-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 2, timeout: 20 }],
+      }),
+    )
+
+    const prompts: string[] = []
+    const interrupts: string[] = []
+    const location = { directory: root }
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    let releaseCleanup!: () => void
+    const cleanup = new Promise<void>((resolve) => {
+      releaseCleanup = resolve
+    })
+    let created = 0
+    let subscriptions = 0
+    let currentSession = ""
+    const scripted = {
+      sessions: {
+        create: () => {
+          created += 1
+          currentSession = `session-${created}`
+          return Promise.resolve({
+            id: currentSession,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: () => {
+          subscriptions += 1
+          const first = subscriptions === 1
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "server.connected" }
+              if (first) {
+                await cleanup
+                yield { type: "session.execution.interrupted", created: 2, data: { sessionID: "session-1", reason: "user" } }
+                return
+              }
+              yield { type: "session.execution.succeeded", created: 2, data: { sessionID: currentSession } }
+            },
+          }
+        },
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: `${input.sessionID} output` }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements the surfaces exercised by a timed-out attempt and its successful repair.
+    const client = scripted as unknown as HarnessClient
+
+    const running = runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    const started = Date.now()
+    while (interrupts.length === 0 && Date.now() - started < 1_000) await sleep(5)
+    expect(interrupts).toEqual(["session-1"])
+    await sleep(10)
+    expect(prompts).toHaveLength(1)
+
+    releaseCleanup()
+    const report = await running
+    expect(report.status).toBe("passed")
+    expect(prompts).toHaveLength(2)
+    expect(report.stages[0]?.attempts[0]?.error).toBe("Stage timed out after 20ms")
+    expect(report.stages[0]?.attempts).toHaveLength(2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

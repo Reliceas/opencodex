@@ -575,7 +575,12 @@ async function waitForCompletion(
   try {
     await Promise.race(waiting)
   } catch (error) {
-    if (error === timeoutError || error === abortError) await interrupt().catch(() => undefined)
+    if (error === timeoutError) {
+      await interrupt().catch(() => undefined)
+      // The terminal execution event is published after runner cleanup; a repair must not overlap it.
+      await completion.catch(() => undefined)
+    }
+    if (error === abortError) await interrupt().catch(() => undefined)
     throw error
   } finally {
     if (timer) clearTimeout(timer)
