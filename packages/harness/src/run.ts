@@ -9,7 +9,8 @@ import type { AgentSpec, Gate, PermissionRule, Stage, Workflow } from "./workflo
 
 const PERMISSION_REJECTED_FEEDBACK =
   "This autonomous harness run cannot answer permission requests, so the request was rejected. Continue without this action or choose a safer alternative."
-const EXECUTION_CLEANUP_GRACE_MS = 5_000
+// OpenCode gives tools a five-second cooperative stop window; keep margin for interruption and terminal publication.
+const EXECUTION_CLEANUP_GRACE_MS = 15_000
 const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 
 class WorkflowInterruptedError extends Error {}
