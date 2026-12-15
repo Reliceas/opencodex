@@ -76,6 +76,28 @@ test("renders aggregate markdown and escapes table content", async () => {
   }
 })
 
+test("strips terminal controls from markdown output", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-terminal-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add \u001b[31mred\u001b[0m \u001b]8;;https://evil.example\u0007link\u001b]8;;\u0007",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).not.toContain("\u001b")
+    expect(markdown).not.toContain("evil.example")
+    expect(markdown).toContain("add red link")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("escapes untrusted workflow content in html dashboards", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-html-test-"))
   try {
