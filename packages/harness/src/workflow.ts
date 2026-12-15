@@ -111,7 +111,9 @@ function normalizeYamlKeys(node: unknown, document: Document) {
       if (key !== undefined) {
         if (keys.has(key)) throw new WorkflowError(`Duplicate YAML mapping key after string conversion: ${key}`)
         keys.add(key)
-        pair.key = new Scalar(key)
+        const replacement = new Scalar(key)
+        if (isScalar(pair.key) && pair.key.anchor) replacement.anchor = pair.key.anchor
+        pair.key = replacement
       }
       normalizeYamlKeys(pair.value, document)
     }

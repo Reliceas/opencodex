@@ -143,6 +143,32 @@ stages:
     }
   })
 
+  test("preserves anchors on normalized YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-anchor-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-anchor-demo
+agents:
+  ? &builder builder
+  : {}
+stages:
+  - id: implement
+    agent: *builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents)).toEqual(["builder"])
+      expect(workflow.stages[0]?.agent).toBe("builder")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("supports repeated YAML merge directives", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-merge-test-"))
     try {
