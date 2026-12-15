@@ -119,6 +119,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
       })()
   const opencode = options.client ?? embedded
   if (!opencode) throw new Error("OpenCode client was not initialized")
+  const interruption = workflowInterruptionSignal(workflow.timeout, options.signal)
+  const signal = interruption.signal
   const report: {
     id: string
     workflow: string
@@ -166,7 +168,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         directory,
         runDirectory,
         options.model,
-        options.signal,
+        signal,
         {
           workflowUsage: { cost: totalCost(others), tokens: totalTokens(others) },
           stageUsage: { cost: existing?.cost, tokens: existing?.tokens },
@@ -194,7 +196,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         return { result: failedReview, failed: true }
       }
       while (true) {
-        if (options.signal?.aborted) throw interruptedError()
+        if (signal?.aborted) throw interruptedError(signal)
         const verdict = parseReviewVerdict(result.output)
         if (verdict === "approved") return { result, failed: false }
         if (verdict === undefined) {
@@ -232,7 +234,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     }
 
     for (const stage of workflow.stages) {
-      if (options.signal?.aborted) throw interruptedError()
+      if (signal?.aborted) throw interruptedError(signal)
       if (failed) {
         stages.push({
           id: stage.id,
@@ -261,10 +263,10 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
 
     if (!failed) {
       for (const gate of workflow.gates) {
-        if (options.signal?.aborted) throw interruptedError()
-        const result = await executeGate(opencode, gate, directory, options.signal)
+        if (signal?.aborted) throw interruptedError(signal)
+        const result = await executeGate(opencode, gate, directory, signal)
         workflowGates.push(result)
-        if (result.status === "interrupted") throw interruptedError()
+        if (result.status === "interrupted") throw interruptedError(signal)
         if (result.status !== "passed" && !result.optional) failed = true
       }
     }
@@ -282,6 +284,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     await writeReport(runDirectory, report)
     return report
   } finally {
+    interruption.cancel()
     if (!report.completedAt) {
       report.completedAt = new Date().toISOString()
       report.status = "failed"
@@ -420,7 +423,7 @@ async function runStageAttempt(
     result.sessionID = session.id
     if (signal?.aborted) {
       await opencode.sessions.interrupt({ sessionID: session.id, resume: false }).catch(() => undefined)
-      throw interruptedError()
+      throw interruptedError(signal)
     }
 
     const controller = new AbortController()
@@ -458,7 +461,7 @@ async function runStageAttempt(
     void completed.catch(() => undefined)
 
     try {
-      if (signal?.aborted) throw interruptedError()
+      if (signal?.aborted) throw interruptedError(signal)
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
       await waitForCompletion(completed, stage.timeout, signal, () =>
         opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
@@ -474,10 +477,10 @@ async function runStageAttempt(
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
 
     for (const gate of stage.gates ?? []) {
-      if (signal?.aborted) throw interruptedError()
+      if (signal?.aborted) throw interruptedError(signal)
       const gateResult = await executeGate(opencode, gate, directory, signal)
       result.gates.push(gateResult)
-      if (gateResult.status === "interrupted") throw interruptedError()
+      if (gateResult.status === "interrupted") throw interruptedError(signal)
     }
     return result
   } catch (error) {
@@ -503,7 +506,7 @@ async function collectSessionOutcome(opencode: HarnessClient, sessionID: string,
 }
 
 function needsRepair(attempt: StageAttempt) {
-  if (attempt.error === "Workflow interrupted") return false
+  if (attempt.error?.startsWith("Workflow interrupted")) return false
   if (attempt.error === EXECUTION_CLEANUP_INCOMPLETE) return false
   if (attempt.error?.startsWith("Stage interrupted:")) return false
   if (attempt.gates.some((gate) => gate.status === "interrupted")) return false
@@ -704,7 +707,7 @@ export async function executeGate(
     shellID = created.data.id
     let info = created.data
     while (info.status === "running") {
-      if (signal?.aborted) throw interruptedError()
+      if (signal?.aborted) throw interruptedError(signal)
       await new Promise((resolve) => setTimeout(resolve, 100))
       info = (await opencode.shell.get({ id: shellID, location })).data
     }
@@ -746,7 +749,6 @@ async function waitForCompletion(
   let timer: ReturnType<typeof setTimeout> | undefined
   let removeAbortListener: (() => void) | undefined
   const timeoutError = new Error(`Stage timed out after ${timeout}ms`)
-  const abortError = interruptedError()
   const waiting = [completion]
   if (timeout !== undefined) {
     waiting.push(
@@ -759,10 +761,10 @@ async function waitForCompletion(
     waiting.push(
       new Promise<never>((_, reject) => {
         if (signal.aborted) {
-          reject(abortError)
+          reject(interruptedError(signal))
           return
         }
-        const listener = () => reject(abortError)
+        const listener = () => reject(interruptedError(signal))
         signal.addEventListener("abort", listener, { once: true })
         removeAbortListener = () => signal.removeEventListener("abort", listener)
       }),
@@ -776,7 +778,7 @@ async function waitForCompletion(
       // The terminal execution event is published after runner cleanup; a repair must not overlap it.
       await waitForExecutionCleanup(completion, signal)
     }
-    if (error === abortError) await interrupt().catch(() => undefined)
+    if (error instanceof WorkflowInterruptedError) await interrupt().catch(() => undefined)
     throw error
   } finally {
     if (timer) clearTimeout(timer)
@@ -788,7 +790,6 @@ async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortS
   let timer: ReturnType<typeof setTimeout> | undefined
   let removeAbortListener: (() => void) | undefined
   const cleanupError = new Error(EXECUTION_CLEANUP_INCOMPLETE)
-  const abortError = interruptedError()
   const settled = completion.then(
     () => true,
     () => true,
@@ -802,10 +803,10 @@ async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortS
       ? [
           new Promise<never>((_, reject) => {
             if (signal.aborted) {
-              reject(abortError)
+              reject(interruptedError(signal))
               return
             }
-            const listener = () => reject(abortError)
+            const listener = () => reject(interruptedError(signal))
             signal.addEventListener("abort", listener, { once: true })
             removeAbortListener = () => signal.removeEventListener("abort", listener)
           }),
@@ -820,7 +821,25 @@ async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortS
   }
 }
 
-function interruptedError() {
+function workflowInterruptionSignal(timeout: number | undefined, parent: AbortSignal | undefined) {
+  if (timeout === undefined) return { signal: parent, cancel: () => undefined }
+  const controller = new AbortController()
+  const error = new WorkflowInterruptedError(`Workflow interrupted: timed out after ${timeout}ms`)
+  const timer = setTimeout(() => controller.abort(error), timeout)
+  const abort = () => controller.abort(parent?.reason)
+  if (parent?.aborted) abort()
+  else parent?.addEventListener("abort", abort, { once: true })
+  return {
+    signal: controller.signal,
+    cancel: () => {
+      clearTimeout(timer)
+      parent?.removeEventListener("abort", abort)
+    },
+  }
+}
+
+function interruptedError(signal: AbortSignal | undefined) {
+  if (signal?.reason instanceof WorkflowInterruptedError) return signal.reason
   return new WorkflowInterruptedError("Workflow interrupted")
 }
 
