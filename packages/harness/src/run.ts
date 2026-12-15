@@ -90,6 +90,7 @@ export type RunReport = {
   readonly status: "passed" | "failed"
   readonly startedAt: string
   readonly completedAt?: string
+  readonly error?: string
   readonly stages: ReadonlyArray<StageResult>
   readonly gates: ReadonlyArray<GateResult>
   readonly runDirectory: string
@@ -129,6 +130,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     status: "passed" | "failed"
     startedAt: string
     completedAt?: string
+    error?: string
     stages: ReadonlyArray<StageResult>
     gates: ReadonlyArray<GateResult>
     runDirectory: string
@@ -280,6 +282,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
   } catch (error) {
     if (!(error instanceof WorkflowInterruptedError)) throw error
     report.status = "failed"
+    report.error = errorMessage(error)
     report.completedAt = new Date().toISOString()
     recordRunUsage(report)
     await writeReport(runDirectory, report)

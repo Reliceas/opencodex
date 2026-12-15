@@ -247,6 +247,7 @@ test("workflow timeout prevents a late successful gate from passing the run", as
     })
 
     expect(report.status).toBe("failed")
+    expect(report.error).toBe("Workflow interrupted: timed out after 20ms")
     expect(report.stages[0]?.status).toBe("passed")
     expect(report.gates[0]?.status).toBe("passed")
   } finally {
