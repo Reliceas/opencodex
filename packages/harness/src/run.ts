@@ -206,7 +206,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
           return { result: failedReview, failed: true }
         }
 
-        const targetStage = workflow.stages.find((candidate) => candidate.id === stage.review?.target)
+        const reviewIndex = workflow.stages.findIndex((candidate) => candidate.id === stage.id)
+        const targetIndex = workflow.stages.findIndex((candidate) => candidate.id === stage.review?.target)
+        const targetStage = workflow.stages[targetIndex]
         const targetExisting = stages.find((candidate) => candidate.id === stage.review?.target)
         if (!targetStage || !targetExisting) throw new Error(`Review target ${stage.review.target} has not completed`)
         repairs += 1
@@ -215,6 +217,10 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
           previous: targetExisting.attempts.at(-1),
         })
         if (repaired.status === "failed") return { result, failed: true }
+        for (const intermediate of workflow.stages.slice(targetIndex + 1, reviewIndex)) {
+          const rerun = await executeStage(intermediate)
+          if (rerun.status === "failed") return { result, failed: true }
+        }
         result = await executeStage(stage)
         if (result.status === "failed") return { result, failed: true }
       }

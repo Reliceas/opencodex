@@ -1031,10 +1031,11 @@ test("review-driven repair loops the target stage until approval", async () => {
         agents: { builder: {} },
         stages: [
           { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          { id: "verify", agent: "builder", prompt: "Verify {{stage.implement.output}}" },
           {
             id: "review",
             agent: "builder",
-            prompt: "Review {{stage.implement.output}}",
+            prompt: "Review {{stage.verify.output}}",
             review: { target: "implement", maxRepairs: 1 },
           },
         ],
@@ -1048,8 +1049,8 @@ test("review-driven repair loops the target stage until approval", async () => {
       }),
       0,
       (sessionID) => {
-        if (sessionID === "session-2") return "Missing regression coverage\nOPENCODEX_REVIEW: changes-requested"
-        if (sessionID === "session-4") return "The repair is sufficient\nOPENCODEX_REVIEW: approved"
+        if (sessionID === "session-3") return "Missing regression coverage\nOPENCODEX_REVIEW: changes-requested"
+        if (sessionID === "session-6") return "The repair is sufficient\nOPENCODEX_REVIEW: approved"
         return `implemented by ${sessionID}`
       },
     )
@@ -1063,21 +1064,24 @@ test("review-driven repair loops the target stage until approval", async () => {
     })
 
     expect(report.status).toBe("passed")
-    expect(scripted.prompts).toHaveLength(4)
-    expect(scripted.prompts[1]).toContain("## Review verdict contract")
-    expect(scripted.prompts[2]).toContain("## Repair required")
-    expect(scripted.prompts[2]).toContain("Missing regression coverage")
-    expect(scripted.prompts[2]).toContain("implemented by session-1")
+    expect(scripted.prompts).toHaveLength(6)
+    expect(scripted.prompts[2]).toContain("## Review verdict contract")
+    expect(scripted.prompts[3]).toContain("## Repair required")
+    expect(scripted.prompts[3]).toContain("Missing regression coverage")
+    expect(scripted.prompts[3]).toContain("implemented by session-1")
 
     const implement = report.stages.find((stage) => stage.id === "implement")
+    const verify = report.stages.find((stage) => stage.id === "verify")
     const review = report.stages.find((stage) => stage.id === "review")
     expect(implement?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+    expect(verify?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
     expect(review?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
     expect(implement?.cost).toBe(0.02)
+    expect(verify?.cost).toBe(0.02)
     expect(review?.cost).toBe(0.02)
-    expect(report.cost).toBe(0.04)
+    expect(report.cost).toBe(0.06)
     expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.attempt-2.md")).text()).toBe(
-      "implemented by session-3",
+      "implemented by session-4",
     )
     expect(await Bun.file(path.join(report.runDirectory, "stages", "review.attempt-2.md")).text()).toBe(
       "The repair is sufficient\nOPENCODEX_REVIEW: approved",

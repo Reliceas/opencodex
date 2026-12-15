@@ -116,7 +116,7 @@ Timeouts apply per attempt. Top-level stage cost and token totals aggregate ever
 
 A stage with `review` is a structured reviewer. The harness automatically appends a verdict contract to its prompt: the reviewer must end with exactly one `OPENCODEX_REVIEW: approved` or `OPENCODEX_REVIEW: changes-requested` line. A missing or ambiguous verdict fails the review stage.
 
-When the verdict requests changes, the harness reruns `review.target` with the original instructions, the review feedback and the previous assistant output, then reruns the reviewer against the repaired workspace. `maxRepairs` bounds these review-driven target repairs and defaults to `1`; exhausting it fails the review stage and skips later stages. Reused stages keep continuous attempt numbers, prompts, traces, outputs and aggregated cost/token usage in the same stage artifact entry.
+When the verdict requests changes, the harness reruns `review.target` with the original instructions, the review feedback and the previous assistant output, reruns any completed stages between the target and reviewer in their original order, then reruns the reviewer against the repaired workspace. Workflows cannot repair across a nested review stage. `maxRepairs` bounds these review-driven target repairs and defaults to `1`; exhausting it fails the review stage and skips later stages. Reused stages keep continuous attempt numbers, prompts, traces, outputs and aggregated cost/token usage in the same stage artifact entry.
 
 `attempts` remains the self-healing budget within one execution of a stage or repair round. Use stage/workflow `budget` for the cumulative cost ceiling across the whole loop.
 

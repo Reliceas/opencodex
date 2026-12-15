@@ -120,6 +120,18 @@ describe("workflow", () => {
         ],
       }),
     ).toThrow("workflow.stages[1].review.maxRepairs")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          { id: "review-one", agent: "build", prompt: "review", review: { target: "implement" } },
+          { id: "review-two", agent: "build", prompt: "review", review: { target: "implement" } },
+        ],
+      }),
+    ).toThrow("cannot repair across review stage review-one")
   })
 
   test("rejects non-positive retry attempts", () => {

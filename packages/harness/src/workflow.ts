@@ -103,6 +103,10 @@ export function parseWorkflow(input: unknown): Workflow {
     if (target === -1) throw new WorkflowError(`Stage ${stage.id} reviews unknown target: ${stage.review.target}`)
     if (target >= index) throw new WorkflowError(`Stage ${stage.id} must review an earlier stage`)
     if (stages[target]?.review) throw new WorkflowError(`Stage ${stage.id} cannot target another review stage`)
+    const intermediateReview = stages.slice(target + 1, index).find((candidate) => candidate.review)
+    if (intermediateReview) {
+      throw new WorkflowError(`Stage ${stage.id} cannot repair across review stage ${intermediateReview.id}`)
+    }
   }
   validateTemplateReferences(stages)
 
