@@ -89,6 +89,7 @@ const Handlers = Runtime.handlers(Commands, {
   harness: {
     validate: () => import("./commands/handlers/harness/validate"),
     run: () => import("./commands/handlers/harness/run"),
+    report: () => import("./commands/handlers/harness/report"),
   },
   stats: () => import("./commands/handlers/stats"),
   mini: () => import("./commands/handlers/mini"),

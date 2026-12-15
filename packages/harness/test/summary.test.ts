@@ -1,0 +1,276 @@
+import { expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { renderArtifactHtml, renderArtifactMarkdown, scanRunArtifacts } from "../src/summary"
+
+test("scans harness artifacts newest first and ignores invalid runs", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-test-"))
+  try {
+    await writeRun(root, "old", {
+      id: "old",
+      workflow: "self-healing-demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:02.500Z",
+      cost: 0.01,
+      tokens: usage(100),
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+    await writeRun(root, "new", {
+      id: "new",
+      workflow: "review-loop-demo",
+      task: "add validation | keep it safe",
+      status: "failed",
+      startedAt: "2026-01-02T00:00:00.000Z",
+      completedAt: "2026-01-02T00:00:04.000Z",
+      cost: 0.02,
+      tokens: usage(200),
+      stages: [stage("implement", "passed", 2, 0.015, 150), stage("review", "failed", 1, 0.005, 50)],
+    })
+    await mkdir(path.join(root, "broken"), { recursive: true })
+    await writeFile(path.join(root, "broken", "run.json"), "not json")
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs.map((run) => run.id)).toEqual(["new", "old"])
+    expect(scan.invalid).toHaveLength(1)
+    expect(scan.runs[0]?.attempts).toBe(3)
+    expect(scan.runs[0]?.durationMs).toBe(4_000)
+    expect(scan.runs[0]?.stages.map((item) => [item.id, item.attempts])).toEqual([
+      ["implement", 2],
+      ["review", 1],
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("renders aggregate markdown and escapes table content", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-markdown-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add validation | keep it safe\r\nwith windows lines",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:02.500Z",
+      cost: 0.01,
+      tokens: usage(100),
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).toContain("1 passed, 0 failed, 100% pass rate")
+    expect(markdown).toContain("$0.0100")
+    expect(markdown).toContain("100 tokens")
+    expect(markdown).toContain("add validation \\| keep it safe with windows lines")
+    expect(markdown).toContain("2.5s")
+    expect(markdown).toContain("## Stage outcomes")
+    expect(markdown).toContain("| demo | implement | passed | 1 | $0.0100 | 100 | run |")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("strips terminal controls from markdown output", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-terminal-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add \u001b[31mred\u001b[0m \u001b]8;;https://evil.example\u0007link\u001b]8;;\u0007",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).not.toContain("\u001b")
+    expect(markdown).not.toContain("evil.example")
+    expect(markdown).toContain("add red link")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("preserves meaningful whitespace and unicode joiners in markdown output", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-unicode-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add\tvalidation with joiner:\u200d",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).toContain("add validation with joiner:\u200d")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("escapes untrusted workflow content in html dashboards", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-html-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: 'add <script>alert("x")</script>',
+      status: "failed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      cost: 0.01,
+      tokens: usage(100),
+      stages: [stage("implement", "failed", 1, 0.01, 100)],
+    })
+
+    const html = renderArtifactHtml(await scanRunArtifacts(root))
+
+    expect(html).not.toContain('<script>alert("x")</script>')
+    expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;")
+    expect(html).toContain("OpenCodex Harness dashboard")
+    expect(html).toContain("0%")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+
+test("accepts a single run directory as well as an artifact root", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-single-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const scan = await scanRunArtifacts(path.join(root, "run"))
+
+    expect(scan.runs.map((run) => run.id)).toEqual(["run"])
+    expect(scan.invalid).toHaveLength(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("marks runs with malformed stages invalid instead of undercounting them", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-stage-invalid-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [{ id: "implement", attempts: [{ index: 1 }] }],
+    })
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs).toHaveLength(0)
+    expect(scan.invalid).toHaveLength(1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("does not confuse a saved json report with a run artifact", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-collision-test-"))
+  try {
+    await writeRun(root, "child", {
+      id: "child",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+    await writeFile(path.join(root, "run.json"), JSON.stringify({ directory: root, runs: [], invalid: [] }))
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs.map((run) => run.id)).toEqual(["child"])
+    expect(scan.invalid).toHaveLength(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("reports a malformed single run directory as invalid", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-malformed-test-"))
+  try {
+    const runDirectory = path.join(root, "run")
+    await mkdir(path.join(runDirectory, "stages"), { recursive: true })
+    await writeFile(path.join(runDirectory, "run.json"), "not json")
+
+    const scan = await scanRunArtifacts(runDirectory)
+
+    expect(scan.runs).toHaveLength(0)
+    expect(scan.invalid).toEqual([runDirectory])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("reports invalid artifact counts when no valid runs exist", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-empty-invalid-test-"))
+  try {
+    await mkdir(path.join(root, "broken"), { recursive: true })
+    await writeFile(path.join(root, "broken", "run.json"), "not json")
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).toContain("No valid harness runs found")
+    expect(markdown).toContain("Ignored invalid artifact directories: 1")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("fails clearly when the artifact directory is missing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-missing-test-"))
+  try {
+    const missing = path.join(root, "missing")
+    await expect(scanRunArtifacts(missing)).rejects.toThrow("Harness artifacts directory does not exist")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+async function writeRun(root: string, directory: string, report: Record<string, unknown>) {
+  const runDirectory = path.join(root, directory)
+  await mkdir(path.join(runDirectory, "stages"), { recursive: true })
+  await writeFile(path.join(runDirectory, "workflow.json"), "{}")
+  await writeFile(path.join(runDirectory, "run.json"), JSON.stringify(report))
+}
+
+function usage(total: number) {
+  return {
+    input: total,
+    output: 0,
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  }
+}
+
+function stage(id: string, status: string, attempts: number, cost: number, tokens: number) {
+  return {
+    id,
+    status,
+    attempts: Array.from({ length: attempts }, (_, index) => ({ index: index + 1 })),
+    cost,
+    tokens: usage(tokens),
+  }
+}

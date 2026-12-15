@@ -380,6 +380,24 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("report", {
+          description: "Summarize harness run artifacts",
+          params: {
+            directory: Argument.String("directory").pipe(
+              Argument.withDescription("Artifact directory (default: .opencode-harness in the current directory)"),
+              Argument.optional,
+            ),
+            format: Flag.Literals("format", ["markdown", "json", "html"]).pipe(
+              Flag.withDescription("Report output format"),
+              Flag.withDefault("markdown"),
+            ),
+            output: Flag.String("output").pipe(
+              Flag.withAlias("o"),
+              Flag.withDescription("Write the report to a file instead of stdout"),
+              Flag.optional,
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("stats", {

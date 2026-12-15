@@ -56,9 +56,10 @@ No provider credentials are needed to inspect the control-plane artifact contrac
 ```bash
 bun run --cwd packages/harness demo:self-healing
 bun run --cwd packages/harness demo:review-loop
+bun run --cwd packages/harness demo:dashboard
 ```
 
-The self-healing demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`.
+The self-healing demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. `demo:dashboard` also renders those artifacts into a self-contained HTML report.
 
 The review-loop demo scripts a `changes-requested` verdict, then shows implementation repair, verification rerun and reviewer approval as six linked sessions with continuous per-stage attempt numbering and aggregate cost/token usage. These are deterministic orchestration demos, not model-quality benchmarks.
 
@@ -164,7 +165,17 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
     review.events.json
 ```
 
-`run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for future eval dashboards.
+`run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for eval dashboards.
+
+Summarize a directory of runs locally, as JSON for automation, or as a self-contained HTML dashboard:
+
+```bash
+opencode harness report .opencode-harness
+opencode harness report .opencode-harness --format json
+opencode harness report .opencode-harness --format html --output harness-dashboard.html
+```
+
+The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories.
 
 ## API
 
@@ -193,6 +204,6 @@ This is an MVP, not a finished product:
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
 2. In-flight streaming budget interruption, plus richer cost attribution for background model work.
-3. Eval suites and regression dashboards for comparing models, prompts and policies.
+3. Eval suites and richer regression comparisons for models, prompts and policies.
 4. Optional human-in-the-loop approval gates.
 5. YAML editor completion and migration tooling.

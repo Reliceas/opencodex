@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 
+import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { parseModelReference } from "./model"
 import { runWorkflow } from "./run"
+import { renderArtifactScan, scanRunArtifacts } from "./summary"
 import { loadWorkflow } from "./workflow"
 
 const args = process.argv.slice(2)
@@ -30,12 +32,24 @@ try {
     })
     console.log(`${report.status}: ${path.join(report.runDirectory, "run.json")}`)
     if (report.status !== "passed") process.exitCode = 1
+  } else if (command === "report") {
+    const options = parseReportOptions(args.slice(1))
+    const scan = await scanRunArtifacts(options.directory)
+    const rendered = renderArtifactScan(scan, options.format)
+    if (options.output) {
+      const output = path.resolve(options.output)
+      await writeFile(output, rendered)
+      console.log(`report: ${output}`)
+    } else {
+      process.stdout.write(rendered)
+    }
   } else {
     console.log(`opencode-harness
 
 Usage:
   opencode-harness validate <workflow-file>
   opencode-harness run <workflow-file> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
+  opencode-harness report [artifacts-dir] [--format markdown|json|html] [--output file]
 
 Example:
   bun run packages/harness/src/cli.ts run packages/harness/examples/autonomous-feature.json --task "add a small cli utility" --directory .`)
@@ -65,4 +79,24 @@ function parseRunOptions(args: ReadonlyArray<string>) {
     artifacts: values.artifacts,
     model: values.model ? parseModelReference(values.model) : undefined,
   }
+}
+
+function parseReportOptions(args: ReadonlyArray<string>) {
+  const values: { directory?: string; format: "markdown" | "json" | "html"; output?: string } = { format: "markdown" }
+  for (let index = 0; index < args.length; index++) {
+    const key = args[index]
+    if (key === "--format" || key === "--output") {
+      const value = args[index + 1]
+      if (value === undefined) throw new Error(`Missing value for ${key}`)
+      if (key === "--output") values.output = value
+      else if (value === "markdown" || value === "json" || value === "html") values.format = value
+      else throw new Error(`Unknown report format: ${value}`)
+      index += 1
+      continue
+    }
+    if (key.startsWith("-")) throw new Error(`Unknown option: ${key}`)
+    if (values.directory !== undefined) throw new Error(`Unexpected argument: ${key}`)
+    values.directory = key
+  }
+  return values
 }
