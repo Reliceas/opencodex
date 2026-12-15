@@ -39,10 +39,12 @@ export async function scanRunArtifacts(input?: string): Promise<ArtifactScan> {
     }
     throw cause
   })
-  const directReport = await stat(path.join(directory, "run.json"))
-    .then((entry) => entry.isFile())
-    .catch(() => false)
-  if (directReport) {
+  const [directReport, directWorkflow, directStages] = await Promise.all([
+    pathExists(path.join(directory, "run.json"), "file"),
+    pathExists(path.join(directory, "workflow.json"), "file"),
+    pathExists(path.join(directory, "stages"), "directory"),
+  ])
+  if (directReport && (directWorkflow || directStages)) {
     const direct = await readRunSummary(directory)
     return { directory, runs: direct ? [direct] : [], invalid: direct ? [] : [directory] }
   }
@@ -195,6 +197,12 @@ export function renderArtifactScan(scan: ArtifactScan, format: "markdown" | "jso
   if (format === "json") return renderArtifactJson(scan)
   if (format === "html") return renderArtifactHtml(scan)
   return renderArtifactMarkdown(scan)
+}
+
+async function pathExists(input: string, kind: "file" | "directory") {
+  return stat(input)
+    .then((entry) => (kind === "file" ? entry.isFile() : entry.isDirectory()))
+    .catch(() => false)
 }
 
 async function readRunSummary(runDirectory: string) {

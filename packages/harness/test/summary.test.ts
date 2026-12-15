@@ -145,12 +145,33 @@ test("accepts a single run directory as well as an artifact root", async () => {
   }
 })
 
+test("does not confuse a saved json report with a run artifact", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-collision-test-"))
+  try {
+    await writeRun(root, "child", {
+      id: "child",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+    await writeFile(path.join(root, "run.json"), JSON.stringify({ directory: root, runs: [], invalid: [] }))
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs.map((run) => run.id)).toEqual(["child"])
+    expect(scan.invalid).toHaveLength(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("reports a malformed single run directory as invalid", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-malformed-test-"))
   try {
     const runDirectory = path.join(root, "run")
-    await mkdir(runDirectory, { recursive: true })
+    await mkdir(path.join(runDirectory, "stages"), { recursive: true })
     await writeFile(path.join(runDirectory, "run.json"), "not json")
 
     const scan = await scanRunArtifacts(runDirectory)
@@ -174,7 +195,8 @@ test("fails clearly when the artifact directory is missing", async () => {
 
 async function writeRun(root: string, directory: string, report: Record<string, unknown>) {
   const runDirectory = path.join(root, directory)
-  await mkdir(runDirectory, { recursive: true })
+  await mkdir(path.join(runDirectory, "stages"), { recursive: true })
+  await writeFile(path.join(runDirectory, "workflow.json"), "{}")
   await writeFile(path.join(runDirectory, "run.json"), JSON.stringify(report))
 }
 
