@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises"
 import path from "node:path"
-import { parse } from "yaml"
+import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml"
+import type { Document } from "yaml"
 
 export type PermissionPreset = "read-only" | "workspace-write" | "unrestricted"
 
@@ -80,9 +81,47 @@ export class WorkflowError extends Error {
 export async function loadWorkflow(file: string): Promise<Workflow> {
   const source = await readFile(file, "utf8")
   const extension = path.extname(file).toLowerCase()
-  const parsed =
-    extension === ".yaml" || extension === ".yml" ? parse(source, { stringKeys: true }) : JSON.parse(source)
+  const parsed = extension === ".yaml" || extension === ".yml" ? parseYamlWorkflow(source) : JSON.parse(source)
   return parseWorkflow(parsed as unknown)
+}
+
+function parseYamlWorkflow(source: string): unknown {
+  const document = parseDocument(source)
+  const error = document.errors[0]
+  if (error) throw error
+  normalizeYamlKeys(document.contents, document)
+  return document.toJS()
+}
+
+function normalizeYamlKeys(node: unknown, document: Document) {
+  if (isMap(node)) {
+    const keys = new Set<string>()
+    for (const pair of node.items) {
+      const key = yamlKeyText(pair.key, document)
+      if (key !== undefined) {
+        if (keys.has(key)) throw new WorkflowError(`Duplicate YAML mapping key after string conversion: ${key}`)
+        keys.add(key)
+        pair.key = new Scalar(key)
+      }
+      normalizeYamlKeys(pair.value, document)
+    }
+    return
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) normalizeYamlKeys(item, document)
+  }
+}
+
+function yamlKeyText(key: unknown, document: Document) {
+  const scalar = isScalar(key) ? key : isAlias(key) ? resolveAliasScalar(key, document) : undefined
+  if (!scalar) return undefined
+  return typeof scalar.value === "string" ? scalar.value : (scalar.source ?? String(scalar.value))
+}
+
+function resolveAliasScalar(key: unknown, document: Document) {
+  if (!isAlias(key)) return undefined
+  const resolved = key.resolve(document)
+  return isScalar(resolved) ? resolved : undefined
 }
 
 export function parseWorkflow(input: unknown): Workflow {
