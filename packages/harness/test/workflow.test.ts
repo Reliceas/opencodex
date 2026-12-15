@@ -16,6 +16,7 @@ describe("workflow", () => {
     expect(workflow.budget).toEqual({ cost: 1, tokens: 200_000 })
     expect(workflow.stages.find((stage) => stage.id === "implement")?.attempts).toBe(2)
     expect(workflow.stages.find((stage) => stage.id === "implement")?.budget).toEqual({ cost: 0.5, tokens: 100_000 })
+    expect(workflow.stages.find((stage) => stage.id === "review")?.review).toEqual({ target: "implement", maxRepairs: 1 })
   })
 
   test("renders task and stage variables", () => {
@@ -83,6 +84,54 @@ describe("workflow", () => {
         stages: [{ id: "implement", agent: "build", prompt: "hello" }],
       }),
     ).toThrow("workflow.budget must define cost or tokens")
+  })
+
+
+  test("rejects invalid review targets", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          { id: "review", agent: "build", prompt: "review", review: { target: "missing" } },
+        ],
+      }),
+    ).toThrow("reviews unknown target")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "review", agent: "build", prompt: "review", review: { target: "implement" } },
+          { id: "implement", agent: "build", prompt: "hello" },
+        ],
+      }),
+    ).toThrow("must review an earlier stage")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          { id: "review", agent: "build", prompt: "review", review: { target: "implement", maxRepairs: 0 } },
+        ],
+      }),
+    ).toThrow("workflow.stages[1].review.maxRepairs")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          { id: "review-one", agent: "build", prompt: "review", review: { target: "implement" } },
+          { id: "review-two", agent: "build", prompt: "review", review: { target: "implement" } },
+        ],
+      }),
+    ).toThrow("cannot repair across review stage review-one")
   })
 
   test("rejects non-positive retry attempts", () => {

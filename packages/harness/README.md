@@ -10,6 +10,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - quality gates executed through the same OpenCode service after stages or the whole run
 - per-attempt execution timeouts with session interruption
 - self-healing retries: failed required gates or execution errors can trigger repair attempts with the previous failure context
+- structured review verdicts that can send implementation back through review-driven repair loops
 - cost and token budgets that stop runaway retry loops and later stages once usage crosses configured limits
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
 - durable artifacts: final report, per-attempt cost/token metrics, outputs and event traces
@@ -83,7 +84,14 @@ Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.sc
       "agent": "builder",
       "prompt": "Implement using this plan:\n{{stage.plan.output}}",
       "attempts": 2,
+      "budget": { "cost": 0.5, "tokens": 100000 },
       "gates": [{ "command": "bun test", "timeout": 120000 }]
+    },
+    {
+      "id": "review",
+      "agent": "reviewer",
+      "prompt": "Review this implementation:\n{{stage.implement.output}}",
+      "review": { "target": "implement", "maxRepairs": 1 }
     }
   ]
 }
@@ -100,9 +108,17 @@ Unknown variables fail validation before the stage starts.
 
 ### Self-healing attempts
 
-`attempts` is the maximum total number of executions for one stage and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
+`attempts` is the maximum number of executions within one stage execution or review repair round and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
 
 Timeouts apply per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
+
+### Review-driven repair loops
+
+A stage with `review` is a structured reviewer. The harness automatically appends a verdict contract to its prompt: the reviewer must end with exactly one `OPENCODEX_REVIEW: approved` or `OPENCODEX_REVIEW: changes-requested` line. A missing or ambiguous verdict fails the review stage.
+
+When the verdict requests changes, the harness reruns `review.target` with the original instructions, the review feedback and the previous assistant output, reruns any completed stages between the target and reviewer in their original order, then reruns the reviewer against the repaired workspace. Workflows cannot repair across a nested review stage. `maxRepairs` bounds these review-driven target repairs and defaults to `1`; exhausting it fails the review stage and skips later stages. Reused stages keep continuous attempt numbers, prompts, traces, outputs and aggregated cost/token usage in the same stage artifact entry.
+
+`attempts` remains the self-healing budget within one execution of a stage or repair round. Use stage/workflow `budget` for the cumulative cost ceiling across the whole loop.
 
 ### Cost and token budgets
 
@@ -164,7 +180,6 @@ This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
 - workflow definitions are JSON, not YAML
-- retries are stage-scoped and execution/gate-based; there is no review-driven repair loop yet
 - budgets are post-attempt admission controls; in-flight streaming cancellation is not implemented yet
 - human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
@@ -172,8 +187,7 @@ This is an MVP, not a finished product:
 ## Roadmap
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
-2. Structured verdicts (`approved`, `changes-requested`) and review-driven repair loops.
-3. In-flight streaming budget interruption, plus richer cost attribution for background model work.
-4. Eval suites and regression dashboards for comparing models, prompts and policies.
-5. Optional human-in-the-loop approval gates.
-6. YAML workflows with editor completion and migration tooling.
+2. In-flight streaming budget interruption, plus richer cost attribution for background model work.
+3. Eval suites and regression dashboards for comparing models, prompts and policies.
+4. Optional human-in-the-loop approval gates.
+5. YAML workflows with editor completion and migration tooling.

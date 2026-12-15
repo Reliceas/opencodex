@@ -1019,6 +1019,295 @@ test("workflow cost budget skips later stages", async () => {
   }
 })
 
+
+test("review-driven repair loops the target stage until approval", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-loop-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-loop-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          { id: "verify", agent: "builder", prompt: "Verify {{stage.implement.output}}" },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.verify.output}}",
+            review: { target: "implement", maxRepairs: 1 },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) => {
+        if (sessionID === "session-3") return "Missing regression coverage\nOPENCODEX_REVIEW: changes-requested"
+        if (sessionID === "session-6") return "The repair is sufficient\nOPENCODEX_REVIEW: approved"
+        return `implemented by ${sessionID}`
+      },
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(scripted.prompts).toHaveLength(6)
+    expect(scripted.prompts[2]).toContain("## Review verdict contract")
+    expect(scripted.prompts[3]).toContain("## Repair required")
+    expect(scripted.prompts[3]).toContain("Missing regression coverage")
+    expect(scripted.prompts[3]).toContain("implemented by session-1")
+
+    const implement = report.stages.find((stage) => stage.id === "implement")
+    const verify = report.stages.find((stage) => stage.id === "verify")
+    const review = report.stages.find((stage) => stage.id === "review")
+    expect(implement?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+    expect(verify?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+    expect(review?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+    expect(implement?.cost).toBe(0.02)
+    expect(verify?.cost).toBe(0.02)
+    expect(review?.cost).toBe(0.02)
+    expect(report.cost).toBe(0.06)
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.attempt-2.md")).text()).toBe(
+      "implemented by session-4",
+    )
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "review.attempt-2.md")).text()).toBe(
+      "The repair is sufficient\nOPENCODEX_REVIEW: approved",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("review-driven repair loop fails after exhausting repairs", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-exhausted-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-exhausted-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.implement.output}}",
+            review: { target: "implement", maxRepairs: 1 },
+          },
+          { id: "publish", agent: "builder", prompt: "Publish {{stage.review.output}}" },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) =>
+        sessionID === "session-2" || sessionID === "session-4"
+          ? "Still broken\nOPENCODEX_REVIEW: changes-requested"
+          : `implemented by ${sessionID}`,
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(4)
+    expect(report.stages.find((stage) => stage.id === "review")?.error).toBe(
+      "Review requested changes after 1 repair",
+    )
+    expect(report.stages.find((stage) => stage.id === "publish")?.status).toBe("skipped")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("review stage fails when verdicts conflict", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-verdict-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-verdict-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.implement.output}}",
+            review: { target: "implement" },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) =>
+        sessionID === "session-2"
+          ? "OPENCODEX_REVIEW: changes-requested\n  OPENCODEX_REVIEW: approved"
+          : "Looks acceptable, but no machine-readable verdict",
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(2)
+    expect(report.stages.find((stage) => stage.id === "review")?.error).toBe(
+      "Review verdict missing or ambiguous; expected exactly one OPENCODEX_REVIEW line",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+
+
+test("review is not marked passed when repair verification fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-verify-fail-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-verify-fail-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "verify",
+            agent: "builder",
+            prompt: "Verify {{stage.implement.output}}",
+            budget: { cost: 0.015 },
+          },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.verify.output}}",
+            review: { target: "implement", maxRepairs: 1 },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) =>
+        sessionID === "session-3" ? "Repair it\nOPENCODEX_REVIEW: changes-requested" : `implemented by ${sessionID}`,
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(5)
+    expect(report.stages.find((stage) => stage.id === "verify")?.status).toBe("failed")
+    expect(report.stages.find((stage) => stage.id === "review")?.status).toBe("failed")
+    expect(report.stages.find((stage) => stage.id === "review")?.error).toBe(
+      "Intermediate stage verify failed before re-review",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("review repair budgets count reused stage usage once", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-budget-demo",
+        budget: { cost: 0.035 },
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.implement.output}}",
+            review: { target: "implement", maxRepairs: 1 },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) => {
+        if (sessionID === "session-2") return "Repair it\nOPENCODEX_REVIEW: changes-requested"
+        if (sessionID === "session-4") return "Approved\nOPENCODEX_REVIEW: approved"
+        return `implemented by ${sessionID}`
+      },
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(scripted.prompts).toHaveLength(4)
+    expect(report.status).toBe("failed")
+    expect(report.stages.find((stage) => stage.id === "review")?.error).toContain(
+      "Workflow budget exceeded: cost $0.0400 > $0.0350",
+    )
+    expect(report.cost).toBe(0.04)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 function usageClient(
   root: string,
   usage: (attempt: number) => {
@@ -1026,6 +1315,7 @@ function usageClient(
     tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
   },
   gateExit = 1,
+  output = (sessionID: string) => `${sessionID} output`,
 ) {
   const prompts: string[] = []
   const location = { directory: root }
@@ -1079,7 +1369,7 @@ function usageClient(
               type: "assistant",
               agent: "build",
               model: { providerID: "test", id: "scripted" },
-              content: [{ type: "text", text: `${input.sessionID} output` }],
+              content: [{ type: "text", text: output(input.sessionID) }],
             },
           ],
           cursor: {},
