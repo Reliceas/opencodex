@@ -53,7 +53,7 @@ test("renders aggregate markdown and escapes table content", async () => {
     await writeRun(root, "run", {
       id: "run",
       workflow: "demo",
-      task: "add validation | keep it safe",
+      task: "add validation | keep it safe\r\nwith windows lines",
       status: "passed",
       startedAt: "2026-01-01T00:00:00.000Z",
       completedAt: "2026-01-01T00:00:02.500Z",
@@ -67,7 +67,7 @@ test("renders aggregate markdown and escapes table content", async () => {
     expect(markdown).toContain("1 passed, 0 failed, 100% pass rate")
     expect(markdown).toContain("$0.0100")
     expect(markdown).toContain("100 tokens")
-    expect(markdown).toContain("add validation \\| keep it safe")
+    expect(markdown).toContain("add validation \\| keep it safe with windows lines")
     expect(markdown).toContain("2.5s")
     expect(markdown).toContain("## Stage outcomes")
     expect(markdown).toContain("| demo | implement | passed | 1 | $0.0100 | 100 | run |")

@@ -348,7 +348,11 @@ function duration(value: number | undefined) {
 }
 
 function markdownCell(value: string) {
-  return value.replaceAll("|", "\\|").replaceAll("\n", " ")
+  return value
+    .replaceAll("|", "\\|")
+    .replaceAll("\r\n", " ")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ")
 }
 
 function escapeHtml(value: string) {
