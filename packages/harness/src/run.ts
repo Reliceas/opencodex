@@ -152,6 +152,74 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     }
     let failed = false
 
+    const executeStage = async (
+      stage: Stage,
+      repair?: { readonly feedback: string; readonly previous?: StageAttempt },
+    ): Promise<StageResult> => {
+      const existing = stages.find((candidate) => candidate.id === stage.id)
+      const others = stages.filter((candidate) => candidate.id !== stage.id)
+      const result = await runStage(
+        opencode,
+        workflow,
+        stage,
+        variables,
+        directory,
+        runDirectory,
+        options.model,
+        options.signal,
+        {
+          workflowUsage: { cost: totalCost(others), tokens: totalTokens(others) },
+          stageUsage: { cost: existing?.cost, tokens: existing?.tokens },
+          attemptOffset: existing?.attempts.length ?? 0,
+          repair,
+        },
+      )
+      const merged = existing ? mergeStageResults(existing, result) : result
+      replaceStageResult(stages, merged)
+      variables[`stage.${stage.id}.output`] = merged.output
+      return merged
+    }
+
+    const completeReview = async (
+      stage: Stage,
+      initial: StageResult,
+    ): Promise<{ readonly result: StageResult; readonly failed: boolean }> => {
+      if (!stage.review) return { result: initial, failed: false }
+      const maxRepairs = stage.review.maxRepairs ?? 1
+      let result = initial
+      let repairs = 0
+      while (true) {
+        if (options.signal?.aborted) throw interruptedError()
+        const verdict = parseReviewVerdict(result.output)
+        if (verdict === "approved") return { result, failed: false }
+        if (verdict === undefined) {
+          const failedReview = failStage(
+            result,
+            "Review verdict missing or ambiguous; expected exactly one OPENCODEX_REVIEW line",
+          )
+          replaceStageResult(stages, failedReview)
+          return { result: failedReview, failed: true }
+        }
+        if (repairs >= maxRepairs) {
+          const failedReview = failStage(result, `Review requested changes after ${repairs} repair${repairs === 1 ? "" : "s"}`)
+          replaceStageResult(stages, failedReview)
+          return { result: failedReview, failed: true }
+        }
+
+        const targetStage = workflow.stages.find((candidate) => candidate.id === stage.review?.target)
+        const targetExisting = stages.find((candidate) => candidate.id === stage.review?.target)
+        if (!targetStage || !targetExisting) throw new Error(`Review target ${stage.review.target} has not completed`)
+        repairs += 1
+        const repaired = await executeStage(targetStage, {
+          feedback: result.output,
+          previous: targetExisting.attempts.at(-1),
+        })
+        if (repaired.status === "failed") return { result, failed: true }
+        result = await executeStage(stage)
+        if (result.status === "failed") return { result, failed: true }
+      }
+    }
+
     for (const stage of workflow.stages) {
       if (options.signal?.aborted) throw interruptedError()
       if (failed) {
@@ -166,19 +234,12 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         })
         continue
       }
-      const result = await runStage(
-        opencode,
-        workflow,
-        stage,
-        variables,
-        directory,
-        runDirectory,
-        options.model,
-        options.signal,
-        { cost: totalCost(stages), tokens: totalTokens(stages) },
-      )
-      stages.push(result)
-      variables[`stage.${stage.id}.output`] = result.output
+      let result = await executeStage(stage)
+      if (result.status === "passed") {
+        const reviewed = await completeReview(stage, result)
+        result = reviewed.result
+        if (reviewed.failed) failed = true
+      }
       if (
         result.status === "failed" ||
         result.gates.some((gate) => gate.status === "interrupted" || (gate.status !== "passed" && !gate.optional))
@@ -229,12 +290,17 @@ async function runStage(
   runDirectory: string,
   modelOverride: RunWorkflowOptions["model"],
   signal: AbortSignal | undefined,
-  workflowUsage: { readonly cost?: number; readonly tokens?: TokenUsageInfo },
+  execution: {
+    readonly workflowUsage: { readonly cost?: number; readonly tokens?: TokenUsageInfo }
+    readonly stageUsage: { readonly cost?: number; readonly tokens?: TokenUsageInfo }
+    readonly attemptOffset: number
+    readonly repair?: { readonly feedback: string; readonly previous?: StageAttempt }
+  },
 ): Promise<StageResult> {
   const maxAttempts = stage.attempts ?? 1
   const attempts: StageAttempt[] = []
   let budgetError: string | undefined
-  for (let index = 1; index <= maxAttempts; index += 1) {
+  for (let iteration = 1; iteration <= maxAttempts; iteration += 1) {
     const attempt = await runStageAttempt(
       opencode,
       workflow,
@@ -244,19 +310,20 @@ async function runStage(
       runDirectory,
       modelOverride,
       signal,
-      index,
+      execution.attemptOffset + iteration,
       maxAttempts,
-      attempts.at(-1),
+      attempts.at(-1) ?? (iteration === 1 ? execution.repair?.previous : undefined),
+      execution.repair?.feedback,
     )
     attempts.push(attempt)
-    const stageCost = totalCost(attempts)
-    const stageTokens = totalTokens(attempts)
+    const stageCost = addCost(execution.stageUsage.cost, totalCost(attempts))
+    const stageTokens = addTokens(execution.stageUsage.tokens, totalTokens(attempts))
     const budgetErrors = [
       usageBudgetError(
         "Workflow",
         workflow.budget,
-        addCost(workflowUsage.cost, stageCost),
-        addTokens(workflowUsage.tokens, stageTokens),
+        addCost(execution.workflowUsage.cost, stageCost),
+        addTokens(execution.workflowUsage.tokens, stageTokens),
       ),
       usageBudgetError("Stage", stage.budget, stageCost, stageTokens),
     ].filter((error): error is string => error !== undefined)
@@ -302,10 +369,11 @@ async function runStageAttempt(
   index: number,
   maxAttempts: number,
   previous: StageAttempt | undefined,
+  reviewFeedback: string | undefined,
 ): Promise<StageAttempt> {
   const spec = workflow.agents[stage.agent]
   const startedAt = new Date().toISOString()
-  const suffix = maxAttempts === 1 ? "" : `.attempt-${index}`
+  const suffix = maxAttempts === 1 && index === 1 ? "" : `.attempt-${index}`
   const outputFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.md`)
   const traceFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.events.json`)
   const result: MutableStageAttempt = {
@@ -320,8 +388,8 @@ async function runStageAttempt(
   const trace: Array<{ type: string; created?: number }> = []
 
   try {
-    const basePrompt = renderTemplate(stage.prompt, variables)
-    const prompt = previous ? repairPrompt(basePrompt, previous) : basePrompt
+    const basePrompt = stage.review ? reviewPrompt(renderTemplate(stage.prompt, variables)) : renderTemplate(stage.prompt, variables)
+    const prompt = previous || reviewFeedback ? repairPrompt(basePrompt, previous, reviewFeedback) : basePrompt
     result.prompt = prompt
     const session = await opencode.sessions.create({
       title: `${workflow.name}: ${stage.title ?? stage.id}`,
@@ -501,14 +569,59 @@ function totalTokens(entries: ReadonlyArray<{ readonly tokens?: TokenUsageInfo }
   )
 }
 
-function repairPrompt(basePrompt: string, previous: StageAttempt) {
-  const failedGates = previous.gates.filter((gate) => gate.status !== "passed" && !gate.optional)
+function mergeStageResults(previous: StageResult, next: StageResult): StageResult {
+  return {
+    ...next,
+    startedAt: previous.startedAt,
+    cost: addCost(previous.cost, next.cost),
+    tokens: addTokens(previous.tokens, next.tokens),
+    attempts: [...previous.attempts, ...next.attempts],
+  }
+}
+
+function replaceStageResult(stages: StageResult[], result: StageResult) {
+  const index = stages.findIndex((candidate) => candidate.id === result.id)
+  if (index === -1) {
+    stages.push(result)
+    return
+  }
+  stages[index] = result
+}
+
+function failStage(result: StageResult, error: string): StageResult {
+  return {
+    ...result,
+    status: "failed",
+    error: [result.error, error].filter((entry): entry is string => entry !== undefined).join("; "),
+  }
+}
+
+function reviewPrompt(basePrompt: string) {
+  return [
+    basePrompt,
+    "---",
+    "## Review verdict contract",
+    "End your response with exactly one verdict line. The final line must be exactly OPENCODEX_REVIEW: approved when no workspace repair is required, otherwise exactly OPENCODEX_REVIEW: changes-requested.",
+  ].join("\n\n")
+}
+
+function parseReviewVerdict(output: string): "approved" | "changes-requested" | undefined {
+  const matches = [...output.matchAll(/^OPENCODEX_REVIEW:\s*(approved|changes-requested)\s*$/gim)]
+  const final = output.trimEnd().split(/\r?\n/).at(-1)?.trim()
+  const verdict = final ? /^OPENCODEX_REVIEW:\s*(approved|changes-requested)$/i.exec(final)?.[1] : undefined
+  if (matches.length !== 1 || verdict === undefined) return undefined
+  return verdict.toLowerCase() === "approved" ? "approved" : "changes-requested"
+}
+
+function repairPrompt(basePrompt: string, previous: StageAttempt | undefined, reviewFeedback: string | undefined) {
+  const failedGates = previous?.gates.filter((gate) => gate.status !== "passed" && !gate.optional) ?? []
   return [
     basePrompt,
     "---",
     "## Repair required",
-    "The previous attempt did not pass. Repair the existing work instead of starting over or repeating unchanged output.",
-    previous.error ? `Execution error: ${previous.error}` : undefined,
+    "The previous work did not pass. Repair the existing work instead of starting over or repeating unchanged output.",
+    reviewFeedback ? `Review feedback:\n${clip(reviewFeedback, 4_000)}` : undefined,
+    previous?.error ? `Execution error: ${previous.error}` : undefined,
     failedGates.length > 0
       ? [
           "Failed quality gates:",
@@ -522,7 +635,7 @@ function repairPrompt(basePrompt: string, previous: StageAttempt) {
           ),
         ].join("\n")
       : undefined,
-    previous.output ? `Previous assistant output:\n${clip(previous.output, 4_000)}` : undefined,
+    previous?.output ? `Previous assistant output:\n${clip(previous.output, 4_000)}` : undefined,
   ]
     .filter((section): section is string => section !== undefined)
     .join("\n\n")

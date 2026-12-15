@@ -26,6 +26,13 @@ export type Budget = {
   readonly tokens?: number
 }
 
+export type ReviewSpec = {
+  /** Earlier stage repaired when this review requests changes. */
+  readonly target: string
+  /** Maximum review-driven target repairs; defaults to 1. */
+  readonly maxRepairs?: number
+}
+
 export type Gate = {
   readonly command: string
   /** Relative to the target directory unless absolute. */
@@ -48,6 +55,8 @@ export type Stage = {
   readonly attempts?: number
   /** Cumulative usage limit across all attempts of this stage. */
   readonly budget?: Budget
+  /** Structured review verdict contract and target repair loop. */
+  readonly review?: ReviewSpec
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -85,10 +94,15 @@ export function parseWorkflow(input: unknown): Workflow {
 
   const stages = stagesValue.map((stage, index) => parseStage(stage, `workflow.stages[${index}]`))
   const ids = new Set<string>()
-  for (const stage of stages) {
+  for (const [index, stage] of stages.entries()) {
     if (ids.has(stage.id)) throw new WorkflowError(`Duplicate stage id: ${stage.id}`)
     ids.add(stage.id)
     if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
+    if (!stage.review) continue
+    const target = stages.findIndex((candidate) => candidate.id === stage.review?.target)
+    if (target === -1) throw new WorkflowError(`Stage ${stage.id} reviews unknown target: ${stage.review.target}`)
+    if (target >= index) throw new WorkflowError(`Stage ${stage.id} must review an earlier stage`)
+    if (stages[target]?.review) throw new WorkflowError(`Stage ${stage.id} cannot target another review stage`)
   }
   validateTemplateReferences(stages)
 
@@ -156,7 +170,7 @@ function parseAgent(input: unknown, path: string): AgentSpec {
 
 function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
-  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "gates"], path)
+  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "gates"], path)
   const id = requiredString(value.id, `${path}.id`)
   if (!/^[a-z0-9][a-z0-9-_]*$/.test(id)) {
     throw new WorkflowError(`${path}.id must use lowercase letters, numbers, hyphens or underscores`)
@@ -169,6 +183,7 @@ function parseStage(input: unknown, path: string): Stage {
     timeout: value.timeout === undefined ? undefined : positiveInteger(value.timeout, `${path}.timeout`),
     attempts: value.attempts === undefined ? undefined : positiveInteger(value.attempts, `${path}.attempts`),
     budget: parseBudget(value.budget, `${path}.budget`),
+    review: parseReview(value.review, `${path}.review`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
 }
@@ -181,6 +196,20 @@ function parseBudget(input: unknown, path: string): Budget | undefined {
   const tokens = budget.tokens === undefined ? undefined : positiveInteger(budget.tokens, `${path}.tokens`)
   if (cost === undefined && tokens === undefined) throw new WorkflowError(`${path} must define cost or tokens`)
   return { cost, tokens }
+}
+
+function parseReview(input: unknown, path: string): ReviewSpec | undefined {
+  if (input === undefined) return undefined
+  const review = object(input, path)
+  assertKeys(review, ["target", "maxRepairs"], path)
+  const target = requiredString(review.target, `${path}.target`)
+  if (!/^[a-z0-9][a-z0-9-_]*$/.test(target)) {
+    throw new WorkflowError(`${path}.target must use lowercase letters, numbers, hyphens or underscores`)
+  }
+  return {
+    target,
+    maxRepairs: review.maxRepairs === undefined ? undefined : positiveInteger(review.maxRepairs, `${path}.maxRepairs`),
+  }
 }
 
 function parseGates(input: unknown, path: string): ReadonlyArray<Gate> {

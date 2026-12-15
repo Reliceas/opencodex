@@ -87,6 +87,7 @@
             "description": "Maximum total attempts after failed execution or required gates; defaults to 1"
           },
           "budget": { "$ref": "#/$defs/budget" },
+          "review": { "$ref": "#/$defs/review" },
           "gates": {
             "type": "array",
             "items": { "$ref": "#/$defs/gate" }
@@ -116,6 +117,24 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "description": "Maximum cumulative input, output, reasoning and cache tokens"
+        }
+      },
+      "additionalProperties": false
+    },
+    "review": {
+      "type": "object",
+      "required": ["target"],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-_]*$",
+          "description": "Earlier stage repaired when this review requests changes"
+        },
+        "maxRepairs": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "default": 1,
+          "description": "Maximum review-driven target repairs"
         }
       },
       "additionalProperties": false

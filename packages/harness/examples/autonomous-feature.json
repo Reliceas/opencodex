@@ -52,7 +52,11 @@
       "id": "review",
       "title": "Adversarial review",
       "agent": "reviewer",
-      "prompt": "Review the implementation in {{run.directory}} without editing files.\n\nTask: {{task}}\nPlan:\n{{stage.plan.output}}\nImplementation summary:\n{{stage.implement.output}}\n\nInspect the actual diff. Report only actionable correctness, security, regression or test gaps. If none, say so clearly.",
+      "prompt": "Review the implementation in {{run.directory}} without editing files.\n\nTask: {{task}}\nPlan:\n{{stage.plan.output}}\nImplementation summary:\n{{stage.implement.output}}\n\nInspect the actual diff. Report only actionable correctness, security, regression or test gaps. If none, approve it.",
+      "review": {
+        "target": "implement",
+        "maxRepairs": 1
+      },
       "timeout": 600000
     }
   ],
