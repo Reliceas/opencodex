@@ -126,8 +126,9 @@ function normalizeYamlKeys(node: unknown, document: Document) {
 
 function yamlKeyText(key: unknown, document: Document) {
   const scalar = isScalar(key) ? key : isAlias(key) ? resolveAliasScalar(key, document) : undefined
-  if (!scalar || typeof scalar.value === "symbol") return undefined
-  return typeof scalar.value === "string" ? scalar.value : (scalar.source ?? String(scalar.value))
+  if (scalar && typeof scalar.value === "symbol") return undefined
+  if (scalar) return yamlScalarKeyText(scalar)
+  throw new WorkflowError("YAML mapping keys must be scalars or aliases to scalars")
 }
 
 function resolveAliasScalar(key: unknown, document: Document) {

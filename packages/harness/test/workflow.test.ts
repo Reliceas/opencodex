@@ -204,6 +204,29 @@ stages:
     }
   })
 
+  test("rejects collection YAML keys instead of overwriting agents", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-collection-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-collection-key-demo
+agents:
+  ? [builder]
+  : {}
+stages:
+  - id: implement
+    agent: builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      await expect(loadWorkflow(file)).rejects.toThrow("YAML mapping keys must be scalars or aliases to scalars")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("rejects YAML keys made duplicate by numeric coercion", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-duplicate-test-"))
     try {
