@@ -73,6 +73,13 @@ describe("workflow", () => {
     })
 
     expect(workflow.stages[0]?.validate).toEqual({ pattern: "^DONE", contains: ["summary"], json: true })
+    expect(
+      parseWorkflow({
+        name: "whitespace-validation",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", validate: { contains: ["\n\n"] } }],
+      }).stages[0]?.validate?.contains,
+    ).toEqual(["\n\n"])
 
     expect(() =>
       parseWorkflow({

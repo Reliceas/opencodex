@@ -248,7 +248,7 @@ function parseOutputValidation(input: unknown, path: string): OutputValidation |
     }
   }
   const contains = validation.contains === undefined ? undefined : array(validation.contains, `${path}.contains`)
-  const strings = contains?.map((entry, index) => requiredString(entry, `${path}.contains[${index}]`))
+  const strings = contains?.map((entry, index) => requiredContentString(entry, `${path}.contains[${index}]`))
   if (strings?.length === 0) throw new WorkflowError(`${path}.contains must contain at least one string`)
   const json = optionalBoolean(validation.json, `${path}.json`)
   if (json === false) throw new WorkflowError(`${path}.json must be true when defined`)
@@ -312,6 +312,11 @@ function array(input: unknown, path: string): ReadonlyArray<unknown> {
 
 function requiredString(input: unknown, path: string): string {
   if (typeof input !== "string" || input.trim() === "") throw new WorkflowError(`${path} must be a non-empty string`)
+  return input
+}
+
+function requiredContentString(input: unknown, path: string): string {
+  if (typeof input !== "string" || input.length === 0) throw new WorkflowError(`${path} must be a non-empty string`)
   return input
 }
 
