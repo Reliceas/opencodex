@@ -6,6 +6,7 @@ export function renderReportMarkdown(report: RunReport): string {
     ``,
     `- Workflow: ${report.workflow}`,
     `- Status: ${report.status}`,
+    report.error ? `- Error: ${report.error.replaceAll("\n", " ")}` : undefined,
     `- Task: ${report.task}`,
     `- Directory: ${report.directory}`,
     `- Started: ${report.startedAt}`,

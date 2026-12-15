@@ -75,6 +75,186 @@ test("aborting interrupts the active stage", async () => {
   }
 })
 
+test("workflow timeout interrupts the active stage without retrying", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-workflow-timeout-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "workflow-timeout-demo",
+        timeout: 20,
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 2 }],
+      }),
+    )
+    const interrupts: string[] = []
+    const location = { directory: root }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-workflow-timeout",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () =>
+          Promise.resolve({
+            id: "session-workflow-timeout",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: () => Promise.resolve({}),
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: (input?: { readonly signal?: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await new Promise<void>((resolve) =>
+              input?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+            )
+          },
+        }),
+      },
+      message: { list: () => Promise.resolve({ data: [], cursor: {} }) },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements only the surfaces reached before the workflow timeout aborts execution.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(report.stages[0]?.error).toBe("Workflow interrupted: timed out after 20ms")
+    expect(report.stages[0]?.attempts).toHaveLength(1)
+    expect(interrupts).toEqual(["session-workflow-timeout"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("workflow timeout prevents a late successful gate from passing the run", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-late-gate-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "late-gate-demo",
+        timeout: 20,
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}" }],
+        gates: [{ command: "late-success" }],
+      }),
+    )
+    const location = { directory: root }
+    const shellInfo = {
+      id: "shell-late-gate",
+      status: "exited",
+      exit: 0,
+      command: "late-success",
+      cwd: root,
+      shell: "test",
+      file: "output",
+      metadata: {},
+      time: { started: 1 },
+    }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-late-gate",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () =>
+          Promise.resolve({
+            id: "session-late-gate",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: () => Promise.resolve({}),
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            yield { type: "session.execution.succeeded", created: 2, data: { sessionID: "session-late-gate" } }
+          },
+        }),
+      },
+      message: {
+        list: () =>
+          Promise.resolve({
+            data: [
+              {
+                id: "message-late-gate",
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: "implemented" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {
+        create: () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () =>
+                resolve({
+                  location,
+                  data: shellInfo,
+                }),
+              30,
+            ),
+          ),
+        get: () => Promise.resolve({ location, data: shellInfo }),
+        output: () => Promise.resolve({ location, data: { output: "", cursor: 0, size: 0, truncated: false } }),
+        remove: () => Promise.resolve(),
+      },
+      permission: {},
+    }
+    // SAFETY: this scripted client exercises a gate whose service call resolves successfully after the workflow deadline.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(report.error).toBe("Workflow interrupted: timed out after 20ms")
+    expect(report.stages[0]?.status).toBe("passed")
+    expect(report.gates[0]?.status).toBe("passed")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("interrupting a workflow gate records the gate in the report", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-gate-abort-test-"))
   try {

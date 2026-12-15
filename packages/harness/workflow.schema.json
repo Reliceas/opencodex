@@ -98,6 +98,11 @@
       }
     },
     "budget": { "$ref": "#/$defs/budget" },
+    "timeout": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Milliseconds before the whole workflow run is interrupted"
+    },
     "gates": {
       "type": "array",
       "items": { "$ref": "#/$defs/gate" }

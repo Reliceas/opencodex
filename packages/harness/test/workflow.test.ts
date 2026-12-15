@@ -117,6 +117,25 @@ describe("workflow", () => {
     ).toThrow("cannot require JSON output and use the review verdict contract")
   })
 
+  test("parses and validates workflow timeouts", () => {
+    const workflow = parseWorkflow({
+      name: "timeout",
+      timeout: 60_000,
+      agents: { build: {} },
+      stages: [{ id: "implement", agent: "build", prompt: "hello" }],
+    })
+
+    expect(workflow.timeout).toBe(60_000)
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        timeout: 0,
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello" }],
+      }),
+    ).toThrow("workflow.timeout")
+  })
+
   test("rejects invalid budget values", () => {
     expect(() =>
       parseWorkflow({
