@@ -188,6 +188,11 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
       const maxRepairs = stage.review.maxRepairs ?? 1
       let result = initial
       let repairs = 0
+      const failBeforeReview = (error: string) => {
+        const failedReview = failStage(result, error)
+        replaceStageResult(stages, failedReview)
+        return { result: failedReview, failed: true }
+      }
       while (true) {
         if (options.signal?.aborted) throw interruptedError()
         const verdict = parseReviewVerdict(result.output)
@@ -216,10 +221,10 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
           feedback: result.output,
           previous: targetExisting.attempts.at(-1),
         })
-        if (repaired.status === "failed") return { result, failed: true }
+        if (repaired.status === "failed") return failBeforeReview("Review target repair failed before re-review")
         for (const intermediate of workflow.stages.slice(targetIndex + 1, reviewIndex)) {
           const rerun = await executeStage(intermediate)
-          if (rerun.status === "failed") return { result, failed: true }
+          if (rerun.status === "failed") return failBeforeReview(`Intermediate stage ${intermediate.id} failed before re-review`)
         }
         result = await executeStage(stage)
         if (result.status === "failed") return { result, failed: true }

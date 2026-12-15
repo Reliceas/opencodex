@@ -1196,6 +1196,64 @@ test("review stage fails when verdicts conflict", async () => {
 })
 
 
+
+test("review is not marked passed when repair verification fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-verify-fail-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-verify-fail-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "verify",
+            agent: "builder",
+            prompt: "Verify {{stage.implement.output}}",
+            budget: { cost: 0.015 },
+          },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.verify.output}}",
+            review: { target: "implement", maxRepairs: 1 },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) =>
+        sessionID === "session-3" ? "Repair it\nOPENCODEX_REVIEW: changes-requested" : `implemented by ${sessionID}`,
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(5)
+    expect(report.stages.find((stage) => stage.id === "verify")?.status).toBe("failed")
+    expect(report.stages.find((stage) => stage.id === "review")?.status).toBe("failed")
+    expect(report.stages.find((stage) => stage.id === "review")?.error).toBe(
+      "Intermediate stage verify failed before re-review",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("review repair budgets count reused stage usage once", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-budget-test-"))
   try {
