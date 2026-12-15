@@ -67,7 +67,10 @@ export async function scanRunArtifacts(input?: string): Promise<ArtifactScan> {
 }
 
 export function renderArtifactMarkdown(scan: ArtifactScan): string {
-  if (scan.runs.length === 0) return `# OpenCodex Harness runs\n\nNo valid harness runs found in \`${scan.directory}\`.\n`
+  if (scan.runs.length === 0) {
+    const invalid = scan.invalid.length > 0 ? `\nIgnored invalid artifact directories: ${scan.invalid.length}\n` : ""
+    return `# OpenCodex Harness runs\n\nNo valid harness runs found in \`${scan.directory}\`.\n${invalid}`
+  }
   const totals = scanTotals(scan)
   return `${[
     `# OpenCodex Harness runs`,

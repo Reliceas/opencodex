@@ -204,6 +204,21 @@ test("reports a malformed single run directory as invalid", async () => {
   }
 })
 
+test("reports invalid artifact counts when no valid runs exist", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-empty-invalid-test-"))
+  try {
+    await mkdir(path.join(root, "broken"), { recursive: true })
+    await writeFile(path.join(root, "broken", "run.json"), "not json")
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).toContain("No valid harness runs found")
+    expect(markdown).toContain("Ignored invalid artifact directories: 1")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("fails clearly when the artifact directory is missing", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-missing-test-"))
   try {
