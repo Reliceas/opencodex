@@ -1140,7 +1140,7 @@ test("review-driven repair loop fails after exhausting repairs", async () => {
   }
 })
 
-test("review stage fails when the verdict contract is missing", async () => {
+test("review stage fails when verdicts conflict", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-verdict-test-"))
   try {
     const workflowFile = path.join(root, "workflow.json")
@@ -1167,7 +1167,10 @@ test("review stage fails when the verdict contract is missing", async () => {
         tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
       }),
       0,
-      () => "Looks acceptable, but no machine-readable verdict",
+      (sessionID) =>
+        sessionID === "session-2"
+          ? "OPENCODEX_REVIEW: changes-requested\n  OPENCODEX_REVIEW: approved"
+          : "Looks acceptable, but no machine-readable verdict",
     )
 
     const report = await runWorkflow({

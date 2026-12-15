@@ -607,7 +607,7 @@ function reviewPrompt(basePrompt: string) {
 
 function parseReviewVerdict(output: string): "approved" | "changes-requested" | undefined {
   const matches = [...output.matchAll(/^OPENCODEX_REVIEW:\s*(approved|changes-requested)\s*$/gim)]
-  const final = output.trimEnd().split(/\r?\n/).at(-1)?.trim()
+  const final = output.trimEnd().split(/\r?\n/).at(-1)
   const verdict = final ? /^OPENCODEX_REVIEW:\s*(approved|changes-requested)$/i.exec(final)?.[1] : undefined
   if (matches.length !== 1 || verdict === undefined) return undefined
   return verdict.toLowerCase() === "approved" ? "approved" : "changes-requested"
