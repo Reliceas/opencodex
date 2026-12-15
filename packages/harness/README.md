@@ -8,7 +8,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - explicit permission presets per role
 - template variables for passing stage outputs forward
 - quality gates executed through the same OpenCode service after stages or the whole run
-- per-attempt execution timeouts with session interruption
+- per-attempt and whole-workflow execution timeouts with session interruption
 - self-healing retries: failed required gates or execution errors can trigger repair attempts with the previous failure context
 - structured review verdicts that can send implementation back through review-driven repair loops
 - cost and token budgets that stop runaway retry loops and later stages once usage crosses configured limits
@@ -49,15 +49,18 @@ opencode harness run packages/harness/examples/autonomous-feature.json \
 
 The integrated `opencode harness` command uses the running OpenCode service, so sessions stay visible with the rest of the project's sessions. The standalone `opencode-harness` binary and API can also start an embedded OpenCode host through `@opencode/sdk` when no service client is supplied.
 
-## Reproducible scripted demo
+## Reproducible scripted demos
 
 No provider credentials are needed to inspect the control-plane artifact contract:
 
 ```bash
 bun run --cwd packages/harness demo:self-healing
+bun run --cwd packages/harness demo:review-loop
 ```
 
-The demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. This is a deterministic orchestration demo, not a model-quality benchmark.
+The self-healing demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`.
+
+The review-loop demo scripts a `changes-requested` verdict, then shows implementation repair, verification rerun and reviewer approval as six linked sessions with continuous per-stage attempt numbering and aggregate cost/token usage. These are deterministic orchestration demos, not model-quality benchmarks.
 
 ## Workflow contract
 
@@ -67,6 +70,7 @@ Workflows are JSON or YAML documents validated by [`workflow.schema.json`](./wor
 {
   "version": 1,
   "name": "autonomous-feature",
+  "timeout": 600000,
   "budget": { "cost": 1, "tokens": 200000 },
   "agents": {
     "planner": { "agent": "plan", "permissions": "read-only" },
@@ -110,7 +114,9 @@ Unknown variables fail validation before the stage starts.
 
 `attempts` is the maximum number of executions within one stage execution or review repair round and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
 
-Timeouts apply per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
+Stage `timeout` applies per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
+
+Workflow `timeout` applies to the whole run across stages, repairs, reviews and workflow gates. Crossing it aborts the shared workflow signal, interrupts the active session where possible, prevents retry loops from starting another attempt and still writes final run artifacts. It is a cooperative control-plane timeout: provider work that does not respond to session interruption is outside the harness's hard real-time control.
 
 ### Review-driven repair loops
 
