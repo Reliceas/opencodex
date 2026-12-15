@@ -114,7 +114,7 @@ function normalizeYamlKeys(node: unknown, document: Document) {
 
 function yamlKeyText(key: unknown, document: Document) {
   const scalar = isScalar(key) ? key : isAlias(key) ? resolveAliasScalar(key, document) : undefined
-  if (!scalar) return undefined
+  if (!scalar || typeof scalar.value === "symbol") return undefined
   return typeof scalar.value === "string" ? scalar.value : (scalar.source ?? String(scalar.value))
 }
 

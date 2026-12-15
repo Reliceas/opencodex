@@ -118,6 +118,41 @@ stages:
     }
   })
 
+  test("supports repeated YAML merge directives", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-merge-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `%YAML 1.1
+---
+name: yaml-merge-demo
+agents:
+  base-model: &base-model
+    model:
+      providerID: openai
+      id: gpt
+  base-permissions: &base-permissions
+    permissions: read-only
+  builder:
+    <<: *base-model
+    <<: *base-permissions
+stages:
+  - id: implement
+    agent: builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(workflow.agents.builder.model).toEqual({ providerID: "openai", id: "gpt", variant: undefined })
+      expect(workflow.agents.builder.permissions).toBe("read-only")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("rejects YAML keys made duplicate by numeric coercion", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-duplicate-test-"))
     try {
