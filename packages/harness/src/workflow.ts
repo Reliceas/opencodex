@@ -86,11 +86,21 @@ export async function loadWorkflow(file: string): Promise<Workflow> {
 }
 
 function parseYamlWorkflow(source: string): unknown {
-  const document = parseDocument(source)
+  const document = parseDocument(source, { uniqueKeys: yamlKeysEqual })
   const error = document.errors[0]
   if (error) throw error
   normalizeYamlKeys(document.contents, document)
   return document.toJS()
+}
+
+function yamlKeysEqual(a: unknown, b: unknown) {
+  if (!isScalar(a) || !isScalar(b)) return a === b
+  if (typeof a.value === "symbol" || typeof b.value === "symbol") return false
+  return yamlScalarKeyText(a) === yamlScalarKeyText(b)
+}
+
+function yamlScalarKeyText(scalar: Scalar) {
+  return typeof scalar.value === "string" ? scalar.value : (scalar.source ?? String(scalar.value))
 }
 
 function normalizeYamlKeys(node: unknown, document: Document) {

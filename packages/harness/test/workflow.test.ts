@@ -91,6 +91,31 @@ stages:
     }
   })
 
+  test("preserves distinct numeric-looking YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-distinct-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-distinct-key-demo
+agents:
+  01: {}
+  1: {}
+stages:
+  - id: implement
+    agent: "01"
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents).sort()).toEqual(["01", "1"])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("preserves YAML aliases used as agent keys", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-alias-test-"))
     try {
@@ -170,7 +195,7 @@ stages:
 `,
       )
 
-      await expect(loadWorkflow(file)).rejects.toThrow("Duplicate YAML mapping key after string conversion: 1")
+      await expect(loadWorkflow(file)).rejects.toThrow("Map keys must be unique")
     } finally {
       await rm(root, { recursive: true, force: true })
     }
