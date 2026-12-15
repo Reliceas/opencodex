@@ -271,6 +271,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
       }
     }
 
+    if (signal?.aborted) throw interruptedError(signal)
     report.status = failed ? "failed" : "passed"
     report.completedAt = new Date().toISOString()
     recordRunUsage(report)
