@@ -98,6 +98,26 @@ test("strips terminal controls from markdown output", async () => {
   }
 })
 
+test("preserves meaningful whitespace and unicode joiners in markdown output", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-unicode-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add\tvalidation with joiner:\u200d",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const markdown = renderArtifactMarkdown(await scanRunArtifacts(root))
+
+    expect(markdown).toContain("add validation with joiner:\u200d")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("escapes untrusted workflow content in html dashboards", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-html-test-"))
   try {
