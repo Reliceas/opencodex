@@ -91,6 +91,25 @@ describe("workflow", () => {
     ).toThrow("must define pattern, contains or json")
   })
 
+  test("rejects JSON output validation on structured reviews", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          {
+            id: "review",
+            agent: "build",
+            prompt: "review",
+            review: { target: "implement" },
+            validate: { json: true },
+          },
+        ],
+      }),
+    ).toThrow("cannot require JSON output and use the review verdict contract")
+  })
+
   test("rejects invalid budget values", () => {
     expect(() =>
       parseWorkflow({

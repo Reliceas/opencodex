@@ -109,6 +109,9 @@ export function parseWorkflow(input: unknown): Workflow {
     if (ids.has(stage.id)) throw new WorkflowError(`Duplicate stage id: ${stage.id}`)
     ids.add(stage.id)
     if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
+    if (stage.review && stage.validate?.json) {
+      throw new WorkflowError(`Stage ${stage.id} cannot require JSON output and use the review verdict contract`)
+    }
     if (!stage.review) continue
     const target = stages.findIndex((candidate) => candidate.id === stage.review?.target)
     if (target === -1) throw new WorkflowError(`Stage ${stage.id} reviews unknown target: ${stage.review.target}`)
