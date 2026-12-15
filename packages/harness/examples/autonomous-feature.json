@@ -34,9 +34,10 @@
         {
           "command": "git diff --check",
           "timeout": 30000,
-          "optional": true
+          "optional": false
         }
       ],
+      "attempts": 2,
       "timeout": 600000
     },
     {

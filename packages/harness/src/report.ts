@@ -2,7 +2,7 @@ import type { RunReport } from "./run"
 
 export function renderReportMarkdown(report: RunReport): string {
   const lines = [
-    `# OpenCode Harness run`,
+    `# OpenCodex Harness run`,
     ``,
     `- Workflow: ${report.workflow}`,
     `- Status: ${report.status}`,
@@ -13,16 +13,37 @@ export function renderReportMarkdown(report: RunReport): string {
     ``,
     `## Stages`,
     ``,
-    `| Stage | Status | Agent | Cost | Tokens (in/out/reasoning) | Session | Error |`,
-    `| --- | --- | --- | --- | --- | --- | --- |`,
+    `| Stage | Status | Agent | Attempts | Cost | Tokens (in/out/reasoning) | Session | Error |`,
+    `| --- | --- | --- | --- | --- | --- | --- | --- |`,
     ...report.stages.map(
       (stage) =>
-        `| ${cell(stage.id)} | ${stage.status} | ${cell(stage.agent)} | ${cost(stage.cost)} | ${tokens(stage.tokens)} | ${cell(stage.sessionID ?? "")} | ${cell(stage.error ?? "")} |`,
+        `| ${cell(stage.id)} | ${stage.status} | ${cell(stage.agent)} | ${stage.attempts.length} | ${cost(stage.cost)} | ${tokens(stage.tokens)} | ${cell(stage.sessionID ?? "")} | ${cell(stage.error ?? "")} |`,
     ),
   ]
 
+  const retried = report.stages.filter((stage) => stage.attempts.length > 1)
+  if (retried.length > 0) {
+    lines.push(
+      ``,
+      `## Repair attempts`,
+      ``,
+      `| Stage | Attempt | Session | Cost | Tokens (in/out/reasoning) | Error |`,
+      `| --- | --- | --- | --- | --- | --- |`,
+      ...retried.flatMap((stage) =>
+        stage.attempts.map(
+          (attempt) =>
+            `| ${cell(stage.id)} | ${attempt.index} | ${cell(attempt.sessionID ?? "")} | ${cost(attempt.cost)} | ${tokens(attempt.tokens)} | ${cell(attempt.error ?? "")} |`,
+        ),
+      ),
+    )
+  }
+
   const gates = [
-    ...report.stages.flatMap((stage) => stage.gates.map((gate) => ({ ...gate, scope: `stage:${stage.id}` }))),
+    ...report.stages.flatMap((stage) =>
+      stage.attempts.flatMap((attempt) =>
+        attempt.gates.map((gate) => ({ ...gate, scope: `stage:${stage.id}#${attempt.index}` })),
+      ),
+    ),
     ...report.gates.map((gate) => ({ ...gate, scope: "workflow" })),
   ]
   if (gates.length > 0) {

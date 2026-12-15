@@ -13,6 +13,7 @@ describe("workflow", () => {
     expect(workflow.name).toBe("autonomous-feature")
     expect(workflow.stages.map((stage) => stage.id)).toEqual(["plan", "implement", "review"])
     expect(workflow.agents.planner.permissions).toBe("read-only")
+    expect(workflow.stages.find((stage) => stage.id === "implement")?.attempts).toBe(2)
   })
 
   test("renders task and stage variables", () => {
@@ -52,6 +53,16 @@ describe("workflow", () => {
         stages: [{ id: "plan", agent: "build", prompt: "hello" }],
       }),
     ).toThrow("unknown field")
+  })
+
+  test("rejects non-positive retry attempts", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", attempts: 0 }],
+      }),
+    ).toThrow("workflow.stages[0].attempts")
   })
 
   test("rejects references to unknown or incomplete stages", () => {
@@ -107,6 +118,18 @@ describe("run reports", () => {
           cost: 0.0123,
           tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
           gates: [],
+          attempts: [
+            {
+              index: 1,
+              startedAt: "2026-01-01T00:00:00.000Z",
+              completedAt: "2026-01-01T00:01:00.000Z",
+              sessionID: "session-1",
+              cost: 0.0123,
+              tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+              output: "plan",
+              gates: [],
+            },
+          ],
         },
       ],
       gates: [
@@ -122,7 +145,7 @@ describe("run reports", () => {
       ],
     })
 
-    expect(markdown).toContain("| plan | passed | planner | $0.0123 | 10/20/0 | session-1 |  |")
+    expect(markdown).toContain("| plan | passed | planner | 1 | $0.0123 | 10/20/0 | session-1 |  |")
     expect(markdown).toContain("| workflow | bun test | passed |  |")
   })
 })

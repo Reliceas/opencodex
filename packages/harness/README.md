@@ -8,9 +8,10 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - explicit permission presets per role
 - template variables for passing stage outputs forward
 - quality gates executed through the same OpenCode service after stages or the whole run
-- per-stage execution timeouts with session interruption
+- per-attempt execution timeouts with session interruption
+- self-healing retries: failed required gates or execution errors can trigger repair attempts with the previous failure context
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
-- durable artifacts: final report, cost/token metrics, stage outputs and event traces
+- durable artifacts: final report, per-attempt cost/token metrics, outputs and event traces
 - a small API and CLI that can be embedded in other tools
 
 This package is a fork experiment and is not an official OpenCode feature.
@@ -68,7 +69,9 @@ Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.sc
     {
       "id": "implement",
       "agent": "builder",
-      "prompt": "Implement using this plan:\n{{stage.plan.output}}"
+      "prompt": "Implement using this plan:\n{{stage.plan.output}}",
+      "attempts": 2,
+      "gates": [{ "command": "bun test", "timeout": 120000 }]
     }
   ]
 }
@@ -82,6 +85,12 @@ Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.sc
 - `{{stage.<id>.output}}` — final assistant text from a completed stage
 
 Unknown variables fail validation before the stage starts.
+
+### Self-healing attempts
+
+`attempts` is the maximum total number of executions for one stage and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
+
+Timeouts apply per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
 
 ### Permission presets
 
@@ -107,8 +116,10 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
   stages/
     plan.md                # final planner output
     plan.events.json       # filtered OpenCode event trace
-    implement.md
-    implement.events.json
+    implement.attempt-1.md # first repairable implementation attempt
+    implement.attempt-1.events.json
+    implement.attempt-2.md # repair attempt, when needed
+    implement.attempt-2.events.json
     review.md
     review.events.json
 ```
@@ -135,14 +146,15 @@ This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
 - workflow definitions are JSON, not YAML
-- retries, cost budgets and human approval gates are not implemented yet (`ask` requests are rejected)
+- retries are stage-scoped and execution/gate-based; there is no review-driven repair loop yet
+- cost budgets and human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
 
 ## Roadmap
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
-2. Cost and token budgets per stage and per run.
-3. Structured verdicts (`approved`, `changes-requested`) instead of free-text-only review.
+2. Cost and token budgets per stage and per run, including retry budgets.
+3. Structured verdicts (`approved`, `changes-requested`) and review-driven repair loops.
 4. Eval suites and regression dashboards for comparing models, prompts and policies.
 5. Optional human-in-the-loop approval gates.
 6. YAML workflows with editor completion and migration tooling.

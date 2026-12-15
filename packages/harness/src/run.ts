@@ -9,6 +9,9 @@ import type { AgentSpec, Gate, PermissionRule, Stage, Workflow } from "./workflo
 
 const PERMISSION_REJECTED_FEEDBACK =
   "This autonomous harness run cannot answer permission requests, so the request was rejected. Continue without this action or choose a safer alternative."
+// OpenCode gives tools a five-second cooperative stop window; keep margin for interruption and terminal publication.
+const EXECUTION_CLEANUP_GRACE_MS = 15_000
+const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 
 class WorkflowInterruptedError extends Error {}
 
@@ -44,6 +47,21 @@ export type GateResult = {
   readonly error?: string
 }
 
+export type StageAttempt = {
+  readonly index: number
+  readonly sessionID?: string
+  readonly startedAt: string
+  readonly completedAt?: string
+  readonly prompt?: string
+  readonly cost?: number
+  readonly tokens?: TokenUsageInfo
+  readonly output: string
+  readonly outputFile?: string
+  readonly traceFile?: string
+  readonly gates: ReadonlyArray<GateResult>
+  readonly error?: string
+}
+
 export type StageResult = {
   readonly id: string
   readonly title?: string
@@ -59,6 +77,7 @@ export type StageResult = {
   readonly outputFile?: string
   readonly traceFile?: string
   readonly gates: ReadonlyArray<GateResult>
+  readonly attempts: ReadonlyArray<StageAttempt>
   readonly error?: string
 }
 
@@ -131,7 +150,15 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     for (const stage of workflow.stages) {
       if (options.signal?.aborted) throw interruptedError()
       if (failed) {
-        stages.push({ id: stage.id, title: stage.title, agent: stage.agent, status: "skipped", output: "", gates: [] })
+        stages.push({
+          id: stage.id,
+          title: stage.title,
+          agent: stage.agent,
+          status: "skipped",
+          output: "",
+          gates: [],
+          attempts: [],
+        })
         continue
       }
       const result = await runStage(
@@ -194,31 +221,68 @@ async function runStage(
   modelOverride: RunWorkflowOptions["model"],
   signal: AbortSignal | undefined,
 ): Promise<StageResult> {
-  const spec = workflow.agents[stage.agent]
-  const startedAt = new Date().toISOString()
-  const outputFile = path.join(runDirectory, "stages", `${stage.id}.md`)
-  const traceFile = path.join(runDirectory, "stages", `${stage.id}.events.json`)
-  const result: {
-    id: string
-    title?: string
-    agent: string
-    status: "passed" | "failed" | "skipped"
-    sessionID?: string
-    startedAt?: string
-    completedAt?: string
-    prompt?: string
-    cost?: number
-    tokens?: TokenUsageInfo
-    output: string
-    outputFile?: string
-    traceFile?: string
-    gates: GateResult[]
-    error?: string
-  } = {
+  const maxAttempts = stage.attempts ?? 1
+  const attempts: StageAttempt[] = []
+  for (let index = 1; index <= maxAttempts; index += 1) {
+    const attempt = await runStageAttempt(
+      opencode,
+      workflow,
+      stage,
+      variables,
+      directory,
+      runDirectory,
+      modelOverride,
+      signal,
+      index,
+      maxAttempts,
+      attempts.at(-1),
+    )
+    attempts.push(attempt)
+    if (!needsRepair(attempt) || signal?.aborted) break
+  }
+
+  const final = attempts.at(-1)
+  if (!final) throw new Error(`Stage ${stage.id} completed without an attempt`)
+  return {
     id: stage.id,
     title: stage.title,
     agent: stage.agent,
-    status: "passed",
+    status: final.error || requiredGatesFailed(final) ? "failed" : "passed",
+    sessionID: final.sessionID,
+    startedAt: attempts[0]?.startedAt,
+    completedAt: final.completedAt,
+    prompt: final.prompt,
+    cost: totalCost(attempts),
+    tokens: totalTokens(attempts),
+    output: final.output,
+    outputFile: final.outputFile,
+    traceFile: final.traceFile,
+    gates: final.gates,
+    attempts,
+    error: final.error,
+  }
+}
+
+async function runStageAttempt(
+  opencode: HarnessClient,
+  workflow: Workflow,
+  stage: Stage,
+  variables: Readonly<Record<string, string>>,
+  directory: string,
+  runDirectory: string,
+  modelOverride: RunWorkflowOptions["model"],
+  signal: AbortSignal | undefined,
+  index: number,
+  maxAttempts: number,
+  previous: StageAttempt | undefined,
+): Promise<StageAttempt> {
+  const spec = workflow.agents[stage.agent]
+  const startedAt = new Date().toISOString()
+  const suffix = maxAttempts === 1 ? "" : `.attempt-${index}`
+  const outputFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.md`)
+  const traceFile = path.join(runDirectory, "stages", `${stage.id}${suffix}.events.json`)
+  const result: MutableStageAttempt = {
+    index,
     startedAt,
     output: "",
     outputFile,
@@ -229,7 +293,8 @@ async function runStage(
   const trace: Array<{ type: string; created?: number }> = []
 
   try {
-    const prompt = renderTemplate(stage.prompt, variables)
+    const basePrompt = renderTemplate(stage.prompt, variables)
+    const prompt = previous ? repairPrompt(basePrompt, previous) : basePrompt
     result.prompt = prompt
     const session = await opencode.sessions.create({
       title: `${workflow.name}: ${stage.title ?? stage.id}`,
@@ -241,6 +306,7 @@ async function runStage(
         harness: {
           workflow: workflow.name,
           stage: stage.id,
+          attempt: index,
           run: path.basename(runDirectory),
         },
       },
@@ -296,10 +362,7 @@ async function runStage(
       await events.return?.()
     }
 
-    const finalSession = await opencode.sessions.get({ sessionID: session.id })
-    result.cost = finalSession.cost
-    result.tokens = finalSession.tokens
-    result.output = await latestAssistantText(opencode, session.id)
+    await collectSessionOutcome(opencode, session.id, result)
     result.completedAt = new Date().toISOString()
     await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
@@ -312,12 +375,87 @@ async function runStage(
     }
     return result
   } catch (error) {
-    result.status = "failed"
     result.error = errorMessage(error)
+    if (result.sessionID) await collectSessionOutcome(opencode, result.sessionID, result).catch(() => undefined)
     result.completedAt = new Date().toISOString()
+    await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
     return result
   }
+}
+
+
+type MutableStageAttempt = {
+  -readonly [K in keyof StageAttempt]: K extends "gates" ? GateResult[] : StageAttempt[K]
+}
+
+async function collectSessionOutcome(opencode: HarnessClient, sessionID: string, result: MutableStageAttempt) {
+  const finalSession = await opencode.sessions.get({ sessionID })
+  result.cost = finalSession.cost
+  result.tokens = finalSession.tokens
+  result.output = await latestAssistantText(opencode, sessionID)
+}
+
+function needsRepair(attempt: StageAttempt) {
+  if (attempt.error === "Workflow interrupted") return false
+  if (attempt.error === EXECUTION_CLEANUP_INCOMPLETE) return false
+  if (attempt.error?.startsWith("Stage interrupted:")) return false
+  if (attempt.gates.some((gate) => gate.status === "interrupted")) return false
+  return attempt.error !== undefined || requiredGatesFailed(attempt)
+}
+
+function requiredGatesFailed(attempt: StageAttempt) {
+  return attempt.gates.some((gate) => gate.status !== "passed" && !gate.optional)
+}
+
+function totalCost(attempts: ReadonlyArray<StageAttempt>) {
+  const costs = attempts.flatMap((attempt) => (attempt.cost === undefined ? [] : [attempt.cost]))
+  if (costs.length === 0) return undefined
+  return costs.reduce((total, cost) => total + cost, 0)
+}
+
+function totalTokens(attempts: ReadonlyArray<StageAttempt>): TokenUsageInfo | undefined {
+  const usages = attempts.flatMap((attempt) => (attempt.tokens === undefined ? [] : [attempt.tokens]))
+  if (usages.length === 0) return undefined
+  return usages.reduce(
+    (total, usage) => ({
+      input: total.input + usage.input,
+      output: total.output + usage.output,
+      reasoning: total.reasoning + usage.reasoning,
+      cache: {
+        read: total.cache.read + usage.cache.read,
+        write: total.cache.write + usage.cache.write,
+      },
+    }),
+    { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  )
+}
+
+function repairPrompt(basePrompt: string, previous: StageAttempt) {
+  const failedGates = previous.gates.filter((gate) => gate.status !== "passed" && !gate.optional)
+  return [
+    basePrompt,
+    "---",
+    "## Repair required",
+    "The previous attempt did not pass. Repair the existing work instead of starting over or repeating unchanged output.",
+    previous.error ? `Execution error: ${previous.error}` : undefined,
+    failedGates.length > 0
+      ? [
+          "Failed quality gates:",
+          ...failedGates.map((gate) =>
+            [
+              `- \`${gate.command}\` (${gate.status}${gate.exitCode === undefined ? "" : `, exit ${gate.exitCode}`})`,
+              clip(gate.stdout, 2_000),
+            ]
+              .filter((part) => part !== "")
+              .join("\n"),
+          ),
+        ].join("\n")
+      : undefined,
+    previous.output ? `Previous assistant output:\n${clip(previous.output, 4_000)}` : undefined,
+  ]
+    .filter((section): section is string => section !== undefined)
+    .join("\n\n")
 }
 
 function permissionRules(spec: AgentSpec): ReadonlyArray<PermissionRule> | undefined {
@@ -439,8 +577,49 @@ async function waitForCompletion(
   try {
     await Promise.race(waiting)
   } catch (error) {
-    if (error === timeoutError || error === abortError) await interrupt().catch(() => undefined)
+    if (error === timeoutError) {
+      await interrupt().catch(() => undefined)
+      // The terminal execution event is published after runner cleanup; a repair must not overlap it.
+      await waitForExecutionCleanup(completion, signal)
+    }
+    if (error === abortError) await interrupt().catch(() => undefined)
     throw error
+  } finally {
+    if (timer) clearTimeout(timer)
+    removeAbortListener?.()
+  }
+}
+
+async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortSignal | undefined) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let removeAbortListener: (() => void) | undefined
+  const cleanupError = new Error(EXECUTION_CLEANUP_INCOMPLETE)
+  const abortError = interruptedError()
+  const settled = completion.then(
+    () => true,
+    () => true,
+  )
+  const waiting: ReadonlyArray<Promise<unknown>> = [
+    settled,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(cleanupError), EXECUTION_CLEANUP_GRACE_MS)
+    }),
+    ...(signal
+      ? [
+          new Promise<never>((_, reject) => {
+            if (signal.aborted) {
+              reject(abortError)
+              return
+            }
+            const listener = () => reject(abortError)
+            signal.addEventListener("abort", listener, { once: true })
+            removeAbortListener = () => signal.removeEventListener("abort", listener)
+          }),
+        ]
+      : []),
+  ]
+  try {
+    await Promise.race(waiting)
   } finally {
     if (timer) clearTimeout(timer)
     removeAbortListener?.()
@@ -456,9 +635,9 @@ async function writeReport(runDirectory: string, report: RunReport) {
   await writeFile(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
 }
 
-function clip(value: string) {
-  if (value.length <= 20_000) return value
-  return `… clipped ${value.length - 20_000} leading characters\n${value.slice(value.length - 20_000)}`
+function clip(value: string, max = 20_000) {
+  if (value.length <= max) return value
+  return `… clipped ${value.length - max} leading characters\n${value.slice(value.length - max)}`
 }
 
 function errorMessage(error: unknown) {
