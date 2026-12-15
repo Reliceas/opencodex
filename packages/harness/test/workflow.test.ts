@@ -66,6 +66,54 @@ gates:
     }
   })
 
+  test("preserves numeric-looking YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-key-demo
+agents:
+  01: {}
+stages:
+  - id: implement
+    agent: "01"
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents)).toEqual(["01"])
+      expect(workflow.stages[0]?.agent).toBe("01")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects YAML keys made duplicate by numeric coercion", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-duplicate-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-duplicate-demo
+agents:
+  1: {}
+  "1": {}
+stages:
+  - id: implement
+    agent: "1"
+    prompt: Implement {{task}}
+`,
+      )
+
+      await expect(loadWorkflow(file)).rejects.toThrow("Map keys must be unique")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("renders task and stage variables", () => {
     const rendered = renderTemplate("Task: {{task}}\nPlan: {{ stage.plan.output }}", {
       task: "add tests",

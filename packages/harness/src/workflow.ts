@@ -80,7 +80,8 @@ export class WorkflowError extends Error {
 export async function loadWorkflow(file: string): Promise<Workflow> {
   const source = await readFile(file, "utf8")
   const extension = path.extname(file).toLowerCase()
-  const parsed = extension === ".yaml" || extension === ".yml" ? parse(source) : JSON.parse(source)
+  const parsed =
+    extension === ".yaml" || extension === ".yml" ? parse(source, { stringKeys: true }) : JSON.parse(source)
   return parseWorkflow(parsed as unknown)
 }
 
