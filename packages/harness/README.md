@@ -47,6 +47,16 @@ opencode harness run packages/harness/examples/autonomous-feature.json \
 
 The integrated `opencode harness` command uses the running OpenCode service, so sessions stay visible with the rest of the project's sessions. The standalone `opencode-harness` binary and API can also start an embedded OpenCode host through `@opencode/sdk` when no service client is supplied.
 
+## Reproducible scripted demo
+
+No provider credentials are needed to inspect the control-plane artifact contract:
+
+```bash
+bun run --cwd packages/harness demo:self-healing
+```
+
+The demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. This is a deterministic orchestration demo, not a model-quality benchmark.
+
 ## Workflow contract
 
 Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.schema.json) and by `opencode-harness validate`.
