@@ -5,3 +5,11 @@ export type { AgentSpec, Gate, PermissionPreset, PermissionRule, Stage, Workflow
 export { renderReportMarkdown } from "./report"
 export { executeGate, runWorkflow } from "./run"
 export type { GateResult, HarnessClient, RunReport, RunWorkflowOptions, StageResult } from "./run"
+export {
+  renderArtifactHtml,
+  renderArtifactJson,
+  renderArtifactMarkdown,
+  renderArtifactScan,
+  scanRunArtifacts,
+} from "./summary"
+export type { ArtifactScan, RunStageSummary, RunSummary } from "./summary"

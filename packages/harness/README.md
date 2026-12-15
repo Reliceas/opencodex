@@ -158,7 +158,17 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
     review.events.json
 ```
 
-`run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for future eval dashboards.
+`run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for eval dashboards.
+
+Summarize a directory of runs locally, as JSON for automation, or as a self-contained HTML dashboard:
+
+```bash
+opencode harness report .opencode-harness
+opencode harness report .opencode-harness --format json
+opencode harness report .opencode-harness --format html --output harness-dashboard.html
+```
+
+The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories.
 
 ## API
 
@@ -188,6 +198,6 @@ This is an MVP, not a finished product:
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
 2. In-flight streaming budget interruption, plus richer cost attribution for background model work.
-3. Eval suites and regression dashboards for comparing models, prompts and policies.
+3. Eval suites and richer regression comparisons for models, prompts and policies.
 4. Optional human-in-the-loop approval gates.
 5. YAML workflows with editor completion and migration tooling.
