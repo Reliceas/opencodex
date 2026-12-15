@@ -86,6 +86,7 @@
             "exclusiveMinimum": 0,
             "description": "Maximum total attempts after failed execution or required gates; defaults to 1"
           },
+          "budget": { "$ref": "#/$defs/budget" },
           "gates": {
             "type": "array",
             "items": { "$ref": "#/$defs/gate" }
@@ -94,6 +95,7 @@
         "additionalProperties": false
       }
     },
+    "budget": { "$ref": "#/$defs/budget" },
     "gates": {
       "type": "array",
       "items": { "$ref": "#/$defs/gate" }
@@ -101,6 +103,23 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "budget": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "cost": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Maximum cumulative model cost in USD"
+        },
+        "tokens": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "Maximum cumulative input, output, reasoning and cache tokens"
+        }
+      },
+      "additionalProperties": false
+    },
     "gate": {
       "type": "object",
       "required": ["command"],

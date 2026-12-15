@@ -19,6 +19,13 @@ export type AgentSpec = {
   readonly permissions?: PermissionPreset | ReadonlyArray<PermissionRule>
 }
 
+export type Budget = {
+  /** Maximum cumulative model cost in USD. */
+  readonly cost?: number
+  /** Maximum cumulative input, output, reasoning and cache tokens. */
+  readonly tokens?: number
+}
+
 export type Gate = {
   readonly command: string
   /** Relative to the target directory unless absolute. */
@@ -39,6 +46,8 @@ export type Stage = {
   readonly timeout?: number
   /** Maximum total attempts after failed execution or required gates; defaults to 1. */
   readonly attempts?: number
+  /** Cumulative usage limit across all attempts of this stage. */
+  readonly budget?: Budget
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -48,6 +57,8 @@ export type Workflow = {
   readonly description?: string
   readonly agents: Readonly<Record<string, AgentSpec>>
   readonly stages: ReadonlyArray<Stage>
+  /** Cumulative model-usage limit for the whole run. */
+  readonly budget?: Budget
   readonly gates: ReadonlyArray<Gate>
 }
 
@@ -61,7 +72,7 @@ export async function loadWorkflow(file: string): Promise<Workflow> {
 
 export function parseWorkflow(input: unknown): Workflow {
   const root = object(input, "workflow")
-  assertKeys(root, ["$schema", "version", "name", "description", "agents", "stages", "gates"], "workflow")
+  assertKeys(root, ["$schema", "version", "name", "description", "agents", "stages", "budget", "gates"], "workflow")
   const version = root.version ?? 1
   if (version !== 1) throw new WorkflowError(`workflow.version must be 1`)
 
@@ -87,6 +98,7 @@ export function parseWorkflow(input: unknown): Workflow {
     description: optionalString(root.description, "workflow.description"),
     agents,
     stages,
+    budget: parseBudget(root.budget, "workflow.budget"),
     gates: parseGates(root.gates, "workflow.gates"),
   }
 }
@@ -144,7 +156,7 @@ function parseAgent(input: unknown, path: string): AgentSpec {
 
 function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
-  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "gates"], path)
+  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "gates"], path)
   const id = requiredString(value.id, `${path}.id`)
   if (!/^[a-z0-9][a-z0-9-_]*$/.test(id)) {
     throw new WorkflowError(`${path}.id must use lowercase letters, numbers, hyphens or underscores`)
@@ -156,8 +168,19 @@ function parseStage(input: unknown, path: string): Stage {
     prompt: requiredString(value.prompt, `${path}.prompt`),
     timeout: value.timeout === undefined ? undefined : positiveInteger(value.timeout, `${path}.timeout`),
     attempts: value.attempts === undefined ? undefined : positiveInteger(value.attempts, `${path}.attempts`),
+    budget: parseBudget(value.budget, `${path}.budget`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
+}
+
+function parseBudget(input: unknown, path: string): Budget | undefined {
+  if (input === undefined) return undefined
+  const budget = object(input, path)
+  assertKeys(budget, ["cost", "tokens"], path)
+  const cost = budget.cost === undefined ? undefined : positiveNumber(budget.cost, `${path}.cost`)
+  const tokens = budget.tokens === undefined ? undefined : positiveInteger(budget.tokens, `${path}.tokens`)
+  if (cost === undefined && tokens === undefined) throw new WorkflowError(`${path} must define cost or tokens`)
+  return { cost, tokens }
 }
 
 function parseGates(input: unknown, path: string): ReadonlyArray<Gate> {
@@ -225,6 +248,13 @@ function optionalString(input: unknown, path: string): string | undefined {
 function optionalBoolean(input: unknown, path: string): boolean | undefined {
   if (input === undefined) return undefined
   if (typeof input !== "boolean") throw new WorkflowError(`${path} must be a boolean`)
+  return input
+}
+
+function positiveNumber(input: unknown, path: string): number {
+  if (typeof input !== "number" || !Number.isFinite(input) || input <= 0) {
+    throw new WorkflowError(`${path} must be a positive number`)
+  }
   return input
 }
 

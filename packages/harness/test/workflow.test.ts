@@ -13,7 +13,9 @@ describe("workflow", () => {
     expect(workflow.name).toBe("autonomous-feature")
     expect(workflow.stages.map((stage) => stage.id)).toEqual(["plan", "implement", "review"])
     expect(workflow.agents.planner.permissions).toBe("read-only")
+    expect(workflow.budget).toEqual({ cost: 1, tokens: 200_000 })
     expect(workflow.stages.find((stage) => stage.id === "implement")?.attempts).toBe(2)
+    expect(workflow.stages.find((stage) => stage.id === "implement")?.budget).toEqual({ cost: 0.5, tokens: 100_000 })
   })
 
   test("renders task and stage variables", () => {
@@ -53,6 +55,34 @@ describe("workflow", () => {
         stages: [{ id: "plan", agent: "build", prompt: "hello" }],
       }),
     ).toThrow("unknown field")
+  })
+
+  test("rejects invalid budget values", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", budget: { cost: 0 } }],
+      }),
+    ).toThrow("workflow.stages[0].budget.cost")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        budget: { tokens: 1.5 },
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello" }],
+      }),
+    ).toThrow("workflow.budget.tokens")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        budget: {},
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello" }],
+      }),
+    ).toThrow("workflow.budget must define cost or tokens")
   })
 
   test("rejects non-positive retry attempts", () => {
@@ -108,6 +138,8 @@ describe("run reports", () => {
       startedAt: "2026-01-01T00:00:00.000Z",
       completedAt: "2026-01-01T00:01:00.000Z",
       runDirectory: "artifacts/run",
+      cost: 0.0123,
+      tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
       stages: [
         {
           id: "plan",
@@ -145,6 +177,7 @@ describe("run reports", () => {
       ],
     })
 
+    expect(markdown).toContain("- Model usage: $0.0123, 10/20/0")
     expect(markdown).toContain("| plan | passed | planner | 1 | $0.0123 | 10/20/0 | session-1 |  |")
     expect(markdown).toContain("| workflow | bun test | passed |  |")
   })
