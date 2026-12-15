@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { runWorkflow } from "../src/run"
 import type { HarnessClient } from "../src/run"
+import { renderArtifactHtml, scanRunArtifacts } from "../src/summary"
 
 const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-demo-"))
 const workflowFile = path.join(root, "workflow.json")
@@ -144,3 +145,10 @@ console.log(`attempts: ${report.stages[0]?.attempts.length ?? 0}`)
 console.log(`run directory: ${report.runDirectory}`)
 console.log(`markdown report: ${path.join(report.runDirectory, "run.md")}`)
 console.log(`machine report: ${path.join(report.runDirectory, "run.json")}`)
+
+if (process.argv.includes("--dashboard")) {
+  const scan = await scanRunArtifacts(report.runDirectory)
+  const dashboard = path.join(root, "harness-dashboard.html")
+  await Bun.write(dashboard, renderArtifactHtml(scan))
+  console.log(`html dashboard: ${dashboard}`)
+}
