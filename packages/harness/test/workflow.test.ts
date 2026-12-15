@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseModelReference } from "../src/model"
 import { renderReportMarkdown } from "../src/report"
@@ -17,6 +20,50 @@ describe("workflow", () => {
     expect(workflow.stages.find((stage) => stage.id === "implement")?.attempts).toBe(2)
     expect(workflow.stages.find((stage) => stage.id === "implement")?.budget).toEqual({ cost: 0.5, tokens: 100_000 })
     expect(workflow.stages.find((stage) => stage.id === "review")?.review).toEqual({ target: "implement", maxRepairs: 1 })
+  })
+
+  test("loads YAML workflow definitions", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `version: 1
+name: yaml-demo
+budget:
+  cost: 0.25
+agents:
+  builder:
+    permissions: workspace-write
+stages:
+  - id: implement
+    agent: builder
+    attempts: 2
+    budget:
+      tokens: 1000
+    prompt: |
+      Implement {{task}}
+      Keep tests passing.
+gates:
+  - command: bun test
+    optional: true
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(workflow.name).toBe("yaml-demo")
+      expect(workflow.budget?.cost).toBe(0.25)
+      expect(workflow.budget?.tokens).toBeUndefined()
+      expect(workflow.agents.builder.permissions).toBe("workspace-write")
+      expect(workflow.stages[0]?.attempts).toBe(2)
+      expect(workflow.stages[0]?.budget?.cost).toBeUndefined()
+      expect(workflow.stages[0]?.budget?.tokens).toBe(1000)
+      expect(workflow.stages[0]?.prompt).toBe("Implement {{task}}\nKeep tests passing.\n")
+      expect(workflow.gates[0]?.optional).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test("renders task and stage variables", () => {

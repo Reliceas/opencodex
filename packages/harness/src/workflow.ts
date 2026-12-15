@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { parse } from "yaml"
 
 export type PermissionPreset = "read-only" | "workspace-write" | "unrestricted"
 
@@ -76,7 +78,10 @@ export class WorkflowError extends Error {
 }
 
 export async function loadWorkflow(file: string): Promise<Workflow> {
-  return parseWorkflow(JSON.parse(await readFile(file, "utf8")) as unknown)
+  const source = await readFile(file, "utf8")
+  const extension = path.extname(file).toLowerCase()
+  const parsed = extension === ".yaml" || extension === ".yml" ? parse(source) : JSON.parse(source)
+  return parseWorkflow(parsed as unknown)
 }
 
 export function parseWorkflow(input: unknown): Workflow {
