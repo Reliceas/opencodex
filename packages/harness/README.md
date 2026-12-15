@@ -9,7 +9,8 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - template variables for passing stage outputs forward
 - quality gates executed through the same OpenCode service after stages or the whole run
 - per-attempt execution timeouts with session interruption
-- self-healing retries: failed required gates or execution errors can trigger repair attempts with the previous failure context
+- self-healing retries: failed required gates, execution errors or invalid assistant output can trigger repair attempts with the previous failure context
+- declarative output validation for JSON, regex and required-string contracts before stage gates run
 - structured review verdicts that can send implementation back through review-driven repair loops
 - cost and token budgets that stop runaway retry loops and later stages once usage crosses configured limits
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
@@ -85,6 +86,7 @@ Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.sc
       "prompt": "Implement using this plan:\n{{stage.plan.output}}",
       "attempts": 2,
       "budget": { "cost": 0.5, "tokens": 100000 },
+      "validate": { "contains": ["summary"] },
       "gates": [{ "command": "bun test", "timeout": 120000 }]
     },
     {
@@ -108,9 +110,27 @@ Unknown variables fail validation before the stage starts.
 
 ### Self-healing attempts
 
-`attempts` is the maximum number of executions within one stage execution or review repair round and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
+`attempts` is the maximum number of executions within one stage execution or review repair round and defaults to `1`. A stage retries when its execution errors, output validation fails or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution or validation error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
 
 Timeouts apply per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
+
+### Output validation
+
+A stage can declare a `validate` contract for the final assistant text before quality gates run. `pattern` is a JavaScript regular expression that must match, `contains` lists strings that must all appear, and `json: true` requires the entire output to parse as JSON. Failed validation marks the attempt failed, records the exact missing contract in `run.json` and uses the normal self-healing repair path when another `attempts` budget is available. Gates are skipped for an invalid attempt because its output contract has already failed.
+
+```json
+{
+  "id": "implement",
+  "agent": "builder",
+  "prompt": "Return the implementation summary as JSON",
+  "attempts": 2,
+  "validate": {
+    "json": true,
+    "pattern": "summary",
+    "contains": ["status"]
+  }
+}
+```
 
 ### Review-driven repair loops
 

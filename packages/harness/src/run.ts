@@ -473,6 +473,12 @@ async function runStageAttempt(
     await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
 
+    const validationError = validateStageOutput(stage, result.output)
+    if (validationError) {
+      result.error = validationError
+      return result
+    }
+
     for (const gate of stage.gates ?? []) {
       if (signal?.aborted) throw interruptedError()
       const gateResult = await executeGate(opencode, gate, directory, signal)
@@ -500,6 +506,31 @@ async function collectSessionOutcome(opencode: HarnessClient, sessionID: string,
   result.cost = finalSession.cost
   result.tokens = finalSession.tokens
   result.output = await latestAssistantText(opencode, sessionID)
+}
+
+function validateStageOutput(stage: Stage, output: string) {
+  const validation = stage.validate
+  if (!validation) return undefined
+  const failures = [
+    validation.pattern !== undefined && !new RegExp(validation.pattern).test(output)
+      ? `pattern ${JSON.stringify(validation.pattern)} did not match`
+      : undefined,
+    ...(validation.contains ?? [])
+      .filter((expected) => !output.includes(expected))
+      .map((expected) => `missing ${JSON.stringify(expected)}`),
+    validation.json ? validateJsonOutput(output) : undefined,
+  ].filter((failure): failure is string => failure !== undefined)
+  if (failures.length === 0) return undefined
+  return `Output validation failed: ${failures.join("; ")}`
+}
+
+function validateJsonOutput(output: string) {
+  try {
+    JSON.parse(output)
+    return undefined
+  } catch {
+    return "output is not valid JSON"
+  }
 }
 
 function needsRepair(attempt: StageAttempt) {
@@ -632,7 +663,7 @@ function repairPrompt(basePrompt: string, previous: StageAttempt | undefined, re
     "## Repair required",
     "The previous work did not pass. Repair the existing work instead of starting over or repeating unchanged output.",
     reviewFeedback ? `Review feedback:\n${clip(reviewFeedback, 4_000)}` : undefined,
-    previous?.error ? `Execution error: ${previous.error}` : undefined,
+    previous?.error ? `Previous error: ${previous.error}` : undefined,
     failedGates.length > 0
       ? [
           "Failed quality gates:",

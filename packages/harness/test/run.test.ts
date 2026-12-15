@@ -505,6 +505,113 @@ test("retries a failed quality gate with repair feedback and records both attemp
   }
 })
 
+test("retries invalid structured stage output with validation feedback", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-validation-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "validation-demo",
+        agents: { builder: {} },
+        stages: [
+          {
+            id: "implement",
+            agent: "builder",
+            prompt: "Implement {{task}}",
+            attempts: 2,
+            validate: { contains: ["DONE"], pattern: "status", json: true },
+          },
+        ],
+      }),
+    )
+
+    const prompts: string[] = []
+    const location = { directory: root }
+    let created = 0
+    let currentSession = ""
+    const scripted = {
+      sessions: {
+        create: () => {
+          created += 1
+          currentSession = `session-${created}`
+          return Promise.resolve({
+            id: currentSession,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            yield { type: "session.execution.succeeded", created: 2, data: { sessionID: currentSession } }
+          },
+        }),
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [
+                  {
+                    type: "text",
+                    text: input.sessionID === "session-1" ? "unstructured output" : '{"status":"DONE"}',
+                  },
+                ],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client implements the surfaces exercised by the two-attempt output-validation path.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain("Output validation failed")
+    expect(prompts[1]).toContain('missing "DONE"')
+    expect(prompts[1]).toContain("output is not valid JSON")
+    expect(report.stages[0]?.attempts).toHaveLength(2)
+    expect(report.stages[0]?.attempts[0]?.error).toContain("Output validation failed")
+    expect(report.stages[0]?.output).toBe('{"status":"DONE"}')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("waits for timed-out execution cleanup before starting a repair", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-timeout-cleanup-test-"))
   try {

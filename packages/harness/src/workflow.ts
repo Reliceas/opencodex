@@ -33,6 +33,15 @@ export type ReviewSpec = {
   readonly maxRepairs?: number
 }
 
+export type OutputValidation = {
+  /** JavaScript regular expression that must match the final assistant output. */
+  readonly pattern?: string
+  /** Strings that must all appear in the final assistant output. */
+  readonly contains?: ReadonlyArray<string>
+  /** Requires the final assistant output to be valid JSON. */
+  readonly json?: boolean
+}
+
 export type Gate = {
   readonly command: string
   /** Relative to the target directory unless absolute. */
@@ -57,6 +66,8 @@ export type Stage = {
   readonly budget?: Budget
   /** Structured review verdict contract and target repair loop. */
   readonly review?: ReviewSpec
+  /** Final assistant output contract validated before stage gates run. */
+  readonly validate?: OutputValidation
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -174,7 +185,11 @@ function parseAgent(input: unknown, path: string): AgentSpec {
 
 function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
-  assertKeys(value, ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "gates"], path)
+  assertKeys(
+    value,
+    ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "validate", "gates"],
+    path,
+  )
   const id = requiredString(value.id, `${path}.id`)
   if (!/^[a-z0-9][a-z0-9-_]*$/.test(id)) {
     throw new WorkflowError(`${path}.id must use lowercase letters, numbers, hyphens or underscores`)
@@ -188,6 +203,7 @@ function parseStage(input: unknown, path: string): Stage {
     attempts: value.attempts === undefined ? undefined : positiveInteger(value.attempts, `${path}.attempts`),
     budget: parseBudget(value.budget, `${path}.budget`),
     review: parseReview(value.review, `${path}.review`),
+    validate: parseOutputValidation(value.validate, `${path}.validate`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
 }
@@ -214,6 +230,29 @@ function parseReview(input: unknown, path: string): ReviewSpec | undefined {
     target,
     maxRepairs: review.maxRepairs === undefined ? undefined : positiveInteger(review.maxRepairs, `${path}.maxRepairs`),
   }
+}
+
+function parseOutputValidation(input: unknown, path: string): OutputValidation | undefined {
+  if (input === undefined) return undefined
+  const validation = object(input, path)
+  assertKeys(validation, ["pattern", "contains", "json"], path)
+  const pattern = optionalString(validation.pattern, `${path}.pattern`)
+  if (pattern !== undefined) {
+    try {
+      new RegExp(pattern)
+    } catch {
+      throw new WorkflowError(`${path}.pattern must be a valid JavaScript regular expression`)
+    }
+  }
+  const contains = validation.contains === undefined ? undefined : array(validation.contains, `${path}.contains`)
+  const strings = contains?.map((entry, index) => requiredString(entry, `${path}.contains[${index}]`))
+  if (strings?.length === 0) throw new WorkflowError(`${path}.contains must contain at least one string`)
+  const json = optionalBoolean(validation.json, `${path}.json`)
+  if (json === false) throw new WorkflowError(`${path}.json must be true when defined`)
+  if (pattern === undefined && strings === undefined && json === undefined) {
+    throw new WorkflowError(`${path} must define pattern, contains or json`)
+  }
+  return { pattern, contains: strings, json }
 }
 
 function parseGates(input: unknown, path: string): ReadonlyArray<Gate> {
