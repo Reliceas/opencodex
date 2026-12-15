@@ -444,6 +444,7 @@ async function runStageAttempt(
     const first = await events.next()
     if (first.done) throw new Error("OpenCode event stream disconnected before the stage started")
 
+    let executionSettled = false
     const completed = (async () => {
       while (true) {
         const next = await events.next()
@@ -469,15 +470,20 @@ async function runStageAttempt(
         if (event.type === "session.execution.failed") throw new Error(event.data.error.message)
         if (event.type === "session.execution.interrupted") throw new Error(`Stage interrupted: ${event.data.reason}`)
       }
-    })()
+    })().finally(() => {
+      executionSettled = true
+    })
     // Cancellation can skip waitForCompletion; keep the stream rejection observed without consuming it here.
     void completed.catch(() => undefined)
 
     try {
       if (signal?.aborted) throw interruptedError()
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
+      // A poll already in flight can finish after terminal publication; it must not interrupt later work in the session.
       const stopBudgetWatch = watchUsageBudgets(opencode, session.id, budgetWatch, () =>
-        opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
+        executionSettled
+          ? Promise.resolve(false)
+          : opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
       )
       try {
         await waitForCompletion(completed, stage.timeout, signal, () =>
