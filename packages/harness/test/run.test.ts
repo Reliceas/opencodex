@@ -891,3 +891,227 @@ test("aborting while timeout cleanup is pending still writes the report", async 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("stage cost budget stops repair attempts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-stage-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "stage-budget-demo",
+        agents: { builder: {} },
+        stages: [
+          {
+            id: "implement",
+            agent: "builder",
+            prompt: "Implement {{task}}",
+            attempts: 3,
+            budget: { cost: 0.015 },
+            gates: [{ command: "check" }],
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(root, () => ({
+      cost: 0.01,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }))
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(2)
+    expect(report.stages[0]?.attempts).toHaveLength(2)
+    expect(report.stages[0]?.error).toContain("Stage budget exceeded: cost $0.0200 > $0.0150")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("workflow token budget prevents another repair attempt", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-workflow-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "workflow-budget-demo",
+        budget: { tokens: 25 },
+        agents: { builder: {} },
+        stages: [
+          {
+            id: "implement",
+            agent: "builder",
+            prompt: "Implement {{task}}",
+            attempts: 2,
+            gates: [{ command: "check" }],
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(root, () => ({
+      cost: 0,
+      tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+    }))
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(1)
+    expect(report.stages[0]?.attempts).toHaveLength(1)
+    expect(report.stages[0]?.error).toContain("Workflow budget exceeded: tokens 30 > 25")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("workflow cost budget skips later stages", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-run-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "run-budget-demo",
+        budget: { cost: 0.02 },
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          { id: "review", agent: "builder", prompt: "Review {{stage.implement.output}}" },
+        ],
+      }),
+    )
+    const scripted = usageClient(root, () => ({
+      cost: 0.03,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }), 0)
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(scripted.prompts).toHaveLength(1)
+    expect(report.stages[0]?.status).toBe("failed")
+    expect(report.stages[0]?.error).toContain("Workflow budget exceeded: cost $0.0300 > $0.0200")
+    expect(report.stages[1]?.status).toBe("skipped")
+    expect(report.cost).toBe(0.03)
+    expect(report.tokens?.input).toBe(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+function usageClient(
+  root: string,
+  usage: (attempt: number) => {
+    cost: number
+    tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
+  },
+  gateExit = 1,
+) {
+  const prompts: string[] = []
+  const location = { directory: root }
+  const usages = new Map<string, ReturnType<typeof usage>>()
+  let created = 0
+  let currentSession = ""
+  const scripted = {
+    sessions: {
+      create: () => {
+        created += 1
+        currentSession = `session-${created}`
+        usages.set(currentSession, usage(created))
+        return Promise.resolve({
+          id: currentSession,
+          projectID: "project",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 1, updated: 1 },
+          location,
+        })
+      },
+      get: (input: { readonly sessionID: string }) => {
+        const sessionUsage = usages.get(input.sessionID)
+        return Promise.resolve({
+          id: input.sessionID,
+          cost: sessionUsage?.cost ?? 0,
+          tokens: sessionUsage?.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      },
+      prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+        prompts.push(input.text)
+        return Promise.resolve({})
+      },
+      interrupt: () => Promise.resolve({ interrupted: true }),
+    },
+    events: {
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "server.connected" }
+          yield { type: "session.execution.succeeded", created: 2, data: { sessionID: currentSession } }
+        },
+      }),
+    },
+    message: {
+      list: (input: { readonly sessionID: string }) =>
+        Promise.resolve({
+          data: [
+            {
+              id: `message-${input.sessionID}`,
+              time: { created: 2 },
+              type: "assistant",
+              agent: "build",
+              model: { providerID: "test", id: "scripted" },
+              content: [{ type: "text", text: `${input.sessionID} output` }],
+            },
+          ],
+          cursor: {},
+        }),
+    },
+    shell: {
+      create: () =>
+        Promise.resolve({
+          location,
+          data: {
+            id: `shell-${created}`,
+            status: "exited",
+            command: "check",
+            cwd: root,
+            shell: "test",
+            file: "output",
+            exit: gateExit,
+            metadata: {},
+            time: { started: 1, completed: 2 },
+          },
+        }),
+      get: (input: { readonly id: string }) =>
+        Promise.resolve({ location, data: { id: input.id, status: "exited", exit: gateExit } }),
+      output: () =>
+        Promise.resolve({
+          location,
+          data: { output: gateExit === 0 ? "" : "gate failure", cursor: 0, size: 0, truncated: false },
+        }),
+      remove: () => Promise.resolve(),
+    },
+    permission: {},
+  }
+  // SAFETY: this scripted client implements the surfaces exercised by budgeted workflow runs.
+  return { client: scripted as unknown as HarnessClient, prompts }
+}

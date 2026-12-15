@@ -10,6 +10,9 @@ export function renderReportMarkdown(report: RunReport): string {
     `- Directory: ${report.directory}`,
     `- Started: ${report.startedAt}`,
     report.completedAt ? `- Completed: ${report.completedAt}` : undefined,
+    report.cost !== undefined || report.tokens
+      ? `- Model usage: ${[cost(report.cost), tokens(report.tokens)].filter((value) => value !== "").join(", ")}`
+      : undefined,
     ``,
     `## Stages`,
     ``,
@@ -72,5 +75,7 @@ function cost(value: number | undefined) {
 
 function tokens(value: RunReport["stages"][number]["tokens"]) {
   if (!value) return ""
-  return `${value.input}/${value.output}/${value.reasoning}`
+  const base = `${value.input}/${value.output}/${value.reasoning}`
+  if (value.cache.read + value.cache.write === 0) return base
+  return `${base} (cache ${value.cache.read}/${value.cache.write})`
 }

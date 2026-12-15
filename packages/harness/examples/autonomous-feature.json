@@ -3,6 +3,10 @@
   "version": 1,
   "name": "autonomous-feature",
   "description": "Plan, implement and review a coding task with explicit permissions and quality gates.",
+  "budget": {
+    "cost": 1,
+    "tokens": 200000
+  },
   "agents": {
     "planner": {
       "agent": "plan",
@@ -30,6 +34,10 @@
       "title": "Implementation",
       "agent": "builder",
       "prompt": "Implement the task in {{run.directory}}.\n\nTask: {{task}}\n\nApproved plan:\n{{stage.plan.output}}\n\nKeep the change focused. Run relevant checks yourself when available. End with a concise summary of files changed and checks run.",
+      "budget": {
+        "cost": 0.5,
+        "tokens": 100000
+      },
       "gates": [
         {
           "command": "git diff --check",

@@ -10,6 +10,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - quality gates executed through the same OpenCode service after stages or the whole run
 - per-attempt execution timeouts with session interruption
 - self-healing retries: failed required gates or execution errors can trigger repair attempts with the previous failure context
+- cost and token budgets that stop runaway retry loops and later stages once usage crosses configured limits
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
 - durable artifacts: final report, per-attempt cost/token metrics, outputs and event traces
 - a small API and CLI that can be embedded in other tools
@@ -65,6 +66,7 @@ Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.sc
 {
   "version": 1,
   "name": "autonomous-feature",
+  "budget": { "cost": 1, "tokens": 200000 },
   "agents": {
     "planner": { "agent": "plan", "permissions": "read-only" },
     "builder": { "agent": "build", "permissions": "workspace-write" },
@@ -101,6 +103,12 @@ Unknown variables fail validation before the stage starts.
 `attempts` is the maximum total number of executions for one stage and defaults to `1`. A stage retries when its execution errors or a non-optional quality gate fails. Optional gates are only recorded. Each retry receives the original prompt plus a repair section containing the previous execution error, failed gate diagnostics and previous assistant output, so the agent can fix the existing workspace instead of starting over.
 
 Timeouts apply per attempt. Top-level stage cost and token totals aggregate every attempt; `run.json` also keeps each attempt's session, prompt, output, trace and gate results.
+
+### Cost and token budgets
+
+`budget` can be set at the workflow root and on an individual stage. `cost` is measured in USD; `tokens` is the sum of recorded input, output, reasoning and cache tokens. Stage budgets count all attempts of that stage. Workflow budgets count all completed stage sessions in the run.
+
+Budgets are evaluated when session usage becomes available after an attempt. Crossing either budget fails the stage, prevents further repair attempts and skips later stages. This makes them runaway-spend and retry-admission controls, not hard real-time cancellation for a model call already in flight. Sessions that do not report cost or token usage cannot be counted toward the corresponding budget.
 
 ### Permission presets
 
@@ -157,14 +165,15 @@ This is an MVP, not a finished product:
 - stages run sequentially; there is no DAG or parallelism yet
 - workflow definitions are JSON, not YAML
 - retries are stage-scoped and execution/gate-based; there is no review-driven repair loop yet
-- cost budgets and human approval gates are not implemented yet (`ask` requests are rejected)
+- budgets are post-attempt admission controls; in-flight streaming cancellation is not implemented yet
+- human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
 
 ## Roadmap
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
-2. Cost and token budgets per stage and per run, including retry budgets.
-3. Structured verdicts (`approved`, `changes-requested`) and review-driven repair loops.
+2. Structured verdicts (`approved`, `changes-requested`) and review-driven repair loops.
+3. In-flight streaming budget interruption, plus richer cost attribution for background model work.
 4. Eval suites and regression dashboards for comparing models, prompts and policies.
 5. Optional human-in-the-loop approval gates.
 6. YAML workflows with editor completion and migration tooling.

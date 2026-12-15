@@ -12,6 +12,7 @@ const PERMISSION_REJECTED_FEEDBACK =
 // OpenCode gives tools a five-second cooperative stop window; keep margin for interruption and terminal publication.
 const EXECUTION_CLEANUP_GRACE_MS = 15_000
 const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
+const COST_COMPARISON_EPSILON = 1e-9
 
 class WorkflowInterruptedError extends Error {}
 
@@ -92,6 +93,8 @@ export type RunReport = {
   readonly stages: ReadonlyArray<StageResult>
   readonly gates: ReadonlyArray<GateResult>
   readonly runDirectory: string
+  readonly cost?: number
+  readonly tokens?: TokenUsageInfo
 }
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<RunReport> {
@@ -127,6 +130,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     stages: ReadonlyArray<StageResult>
     gates: ReadonlyArray<GateResult>
     runDirectory: string
+    cost?: number
+    tokens?: TokenUsageInfo
   } = {
     id: path.basename(runDirectory),
     workflow: workflow.name,
@@ -170,6 +175,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         runDirectory,
         options.model,
         options.signal,
+        { cost: totalCost(stages), tokens: totalTokens(stages) },
       )
       stages.push(result)
       variables[`stage.${stage.id}.output`] = result.output
@@ -193,18 +199,21 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
 
     report.status = failed ? "failed" : "passed"
     report.completedAt = new Date().toISOString()
+    recordRunUsage(report)
     await writeReport(runDirectory, report)
     return report
   } catch (error) {
     if (!(error instanceof WorkflowInterruptedError)) throw error
     report.status = "failed"
     report.completedAt = new Date().toISOString()
+    recordRunUsage(report)
     await writeReport(runDirectory, report)
     return report
   } finally {
     if (!report.completedAt) {
       report.completedAt = new Date().toISOString()
       report.status = "failed"
+      recordRunUsage(report)
       await writeReport(runDirectory, report)
     }
     if (embedded) await embedded.close()
@@ -220,9 +229,11 @@ async function runStage(
   runDirectory: string,
   modelOverride: RunWorkflowOptions["model"],
   signal: AbortSignal | undefined,
+  workflowUsage: { readonly cost?: number; readonly tokens?: TokenUsageInfo },
 ): Promise<StageResult> {
   const maxAttempts = stage.attempts ?? 1
   const attempts: StageAttempt[] = []
+  let budgetError: string | undefined
   for (let index = 1; index <= maxAttempts; index += 1) {
     const attempt = await runStageAttempt(
       opencode,
@@ -238,16 +249,32 @@ async function runStage(
       attempts.at(-1),
     )
     attempts.push(attempt)
+    const stageCost = totalCost(attempts)
+    const stageTokens = totalTokens(attempts)
+    const budgetErrors = [
+      usageBudgetError(
+        "Workflow",
+        workflow.budget,
+        addCost(workflowUsage.cost, stageCost),
+        addTokens(workflowUsage.tokens, stageTokens),
+      ),
+      usageBudgetError("Stage", stage.budget, stageCost, stageTokens),
+    ].filter((error): error is string => error !== undefined)
+    if (budgetErrors.length > 0) {
+      budgetError = budgetErrors.join("; ")
+      break
+    }
     if (!needsRepair(attempt) || signal?.aborted) break
   }
 
   const final = attempts.at(-1)
   if (!final) throw new Error(`Stage ${stage.id} completed without an attempt`)
+  const errors = [final.error, budgetError].filter((error): error is string => error !== undefined)
   return {
     id: stage.id,
     title: stage.title,
     agent: stage.agent,
-    status: final.error || requiredGatesFailed(final) ? "failed" : "passed",
+    status: errors.length > 0 || requiredGatesFailed(final) ? "failed" : "passed",
     sessionID: final.sessionID,
     startedAt: attempts[0]?.startedAt,
     completedAt: final.completedAt,
@@ -259,7 +286,7 @@ async function runStage(
     traceFile: final.traceFile,
     gates: final.gates,
     attempts,
-    error: final.error,
+    error: errors.length > 0 ? errors.join("; ") : undefined,
   }
 }
 
@@ -408,14 +435,57 @@ function requiredGatesFailed(attempt: StageAttempt) {
   return attempt.gates.some((gate) => gate.status !== "passed" && !gate.optional)
 }
 
-function totalCost(attempts: ReadonlyArray<StageAttempt>) {
-  const costs = attempts.flatMap((attempt) => (attempt.cost === undefined ? [] : [attempt.cost]))
+function usageBudgetError(
+  scope: "Stage" | "Workflow",
+  budget: { readonly cost?: number; readonly tokens?: number } | undefined,
+  cost: number | undefined,
+  tokens: TokenUsageInfo | undefined,
+) {
+  if (!budget) return undefined
+  const violations = [
+    budget.cost !== undefined && cost !== undefined && cost > budget.cost + COST_COMPARISON_EPSILON
+      ? `cost $${cost.toFixed(4)} > $${budget.cost.toFixed(4)}`
+      : undefined,
+    budget.tokens !== undefined && tokens !== undefined && tokenCount(tokens) > budget.tokens
+      ? `tokens ${tokenCount(tokens)} > ${budget.tokens}`
+      : undefined,
+  ].filter((violation): violation is string => violation !== undefined)
+  if (violations.length === 0) return undefined
+  return `${scope} budget exceeded: ${violations.join(", ")}`
+}
+
+function tokenCount(tokens: TokenUsageInfo) {
+  return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+}
+
+function addCost(base: number | undefined, addition: number | undefined) {
+  if (base === undefined) return addition
+  if (addition === undefined) return base
+  return base + addition
+}
+
+function addTokens(base: TokenUsageInfo | undefined, addition: TokenUsageInfo | undefined): TokenUsageInfo | undefined {
+  if (base === undefined) return addition
+  if (addition === undefined) return base
+  return {
+    input: base.input + addition.input,
+    output: base.output + addition.output,
+    reasoning: base.reasoning + addition.reasoning,
+    cache: {
+      read: base.cache.read + addition.cache.read,
+      write: base.cache.write + addition.cache.write,
+    },
+  }
+}
+
+function totalCost(entries: ReadonlyArray<{ readonly cost?: number }>) {
+  const costs = entries.flatMap((entry) => (entry.cost === undefined ? [] : [entry.cost]))
   if (costs.length === 0) return undefined
   return costs.reduce((total, cost) => total + cost, 0)
 }
 
-function totalTokens(attempts: ReadonlyArray<StageAttempt>): TokenUsageInfo | undefined {
-  const usages = attempts.flatMap((attempt) => (attempt.tokens === undefined ? [] : [attempt.tokens]))
+function totalTokens(entries: ReadonlyArray<{ readonly tokens?: TokenUsageInfo }>): TokenUsageInfo | undefined {
+  const usages = entries.flatMap((entry) => (entry.tokens === undefined ? [] : [entry.tokens]))
   if (usages.length === 0) return undefined
   return usages.reduce(
     (total, usage) => ({
@@ -628,6 +698,11 @@ async function waitForExecutionCleanup(completion: Promise<void>, signal: AbortS
 
 function interruptedError() {
   return new WorkflowInterruptedError("Workflow interrupted")
+}
+
+function recordRunUsage(report: { stages: ReadonlyArray<StageResult>; cost?: number; tokens?: TokenUsageInfo }) {
+  report.cost = totalCost(report.stages)
+  report.tokens = totalTokens(report.stages)
 }
 
 async function writeReport(runDirectory: string, report: RunReport) {
