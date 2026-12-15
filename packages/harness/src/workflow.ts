@@ -68,6 +68,8 @@ export type Workflow = {
   readonly stages: ReadonlyArray<Stage>
   /** Cumulative model-usage limit for the whole run. */
   readonly budget?: Budget
+  /** Milliseconds before the whole workflow run is interrupted. */
+  readonly timeout?: number
   readonly gates: ReadonlyArray<Gate>
 }
 
@@ -81,7 +83,11 @@ export async function loadWorkflow(file: string): Promise<Workflow> {
 
 export function parseWorkflow(input: unknown): Workflow {
   const root = object(input, "workflow")
-  assertKeys(root, ["$schema", "version", "name", "description", "agents", "stages", "budget", "gates"], "workflow")
+  assertKeys(
+    root,
+    ["$schema", "version", "name", "description", "agents", "stages", "budget", "timeout", "gates"],
+    "workflow",
+  )
   const version = root.version ?? 1
   if (version !== 1) throw new WorkflowError(`workflow.version must be 1`)
 
@@ -117,6 +123,7 @@ export function parseWorkflow(input: unknown): Workflow {
     agents,
     stages,
     budget: parseBudget(root.budget, "workflow.budget"),
+    timeout: root.timeout === undefined ? undefined : positiveInteger(root.timeout, "workflow.timeout"),
     gates: parseGates(root.gates, "workflow.gates"),
   }
 }
