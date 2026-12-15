@@ -55,9 +55,10 @@ No provider credentials are needed to inspect the control-plane artifact contrac
 
 ```bash
 bun run --cwd packages/harness demo:self-healing
+bun run --cwd packages/harness demo:dashboard
 ```
 
-The demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. This is a deterministic orchestration demo, not a model-quality benchmark.
+The demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. `demo:dashboard` also renders those artifacts into a self-contained HTML report. This is a deterministic orchestration demo, not a model-quality benchmark.
 
 ## Workflow contract
 

@@ -29,7 +29,8 @@
     "test": "bun test --only-failures",
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit",
-    "demo:self-healing": "bun examples/self-healing-demo.ts"
+    "demo:self-healing": "bun examples/self-healing-demo.ts",
+    "demo:dashboard": "bun examples/self-healing-demo.ts --dashboard"
   },
   "dependencies": {
     "@opencode/client": "workspace:*",
