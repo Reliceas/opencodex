@@ -145,6 +145,27 @@ test("accepts a single run directory as well as an artifact root", async () => {
   }
 })
 
+test("marks runs with malformed stages invalid instead of undercounting them", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-stage-invalid-test-"))
+  try {
+    await writeRun(root, "run", {
+      id: "run",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stages: [{ id: "implement", attempts: [{ index: 1 }] }],
+    })
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs).toHaveLength(0)
+    expect(scan.invalid).toHaveLength(1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("does not confuse a saved json report with a run artifact", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-collision-test-"))
   try {
