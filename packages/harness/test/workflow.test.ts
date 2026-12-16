@@ -288,9 +288,20 @@ describe("quality gates", () => {
     expect(result.stdout).toContain("clipped")
     expect(result.stdout).toContain("final compiler error")
   })
+
+  test("keeps a passed gate passing when output diagnostics cannot be read", async () => {
+    const result = await executeGate(
+      shellClient(0, { outputError: "output unavailable" }),
+      { command: "check" },
+      process.cwd(),
+    )
+
+    expect(result.status).toBe("passed")
+    expect(result.error).toBe("Failed to read gate output: output unavailable")
+  })
 })
 
-function shellClient(exit: number, options?: { status?: string; output?: string }): HarnessClient {
+function shellClient(exit: number, options?: { status?: string; output?: string; outputError?: string }): HarnessClient {
   const location = { directory: process.cwd() }
   const data = {
     id: "shell-test",
@@ -308,6 +319,7 @@ function shellClient(exit: number, options?: { status?: string; output?: string 
       create: () => Promise.resolve({ location, data }),
       get: () => Promise.resolve({ location, data }),
       output: (input?: { readonly cursor?: number; readonly limit?: number }) => {
+        if (options?.outputError) return Promise.reject(new Error(options.outputError))
         const bytes = Buffer.from(options?.output ?? "", "utf8")
         const cursor = input?.cursor ?? 0
         const end = Math.min(bytes.length, cursor + (input?.limit ?? 65_536))

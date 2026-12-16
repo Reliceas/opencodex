@@ -819,16 +819,23 @@ export async function executeGate(
       await new Promise((resolve) => setTimeout(resolve, 100))
       info = (await opencode.shell.get({ id: shellID, location })).data
     }
-    const first = await opencode.shell.output({ id: shellID, location, limit: GATE_OUTPUT_BYTES })
-    const output =
-      first.data.size > GATE_OUTPUT_BYTES
-        ? await opencode.shell.output({
-            id: shellID,
-            location,
-            cursor: first.data.size - GATE_OUTPUT_BYTES,
-            limit: GATE_OUTPUT_BYTES,
-          })
-        : first
+    let output = ""
+    let outputError: string | undefined
+    try {
+      const first = await opencode.shell.output({ id: shellID, location, limit: GATE_OUTPUT_BYTES })
+      const tail =
+        first.data.size > GATE_OUTPUT_BYTES
+          ? await opencode.shell.output({
+              id: shellID,
+              location,
+              cursor: first.data.size - GATE_OUTPUT_BYTES,
+              limit: GATE_OUTPUT_BYTES,
+            })
+          : first
+      output = tail.data.output
+    } catch (error) {
+      outputError = `Failed to read gate output: ${errorMessage(error)}`
+    }
     await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
     return {
       command: gate.command,
@@ -837,9 +844,10 @@ export async function executeGate(
         info.status === "timeout" ? "timed-out" : info.status === "exited" && info.exit === 0 ? "passed" : "failed",
       optional,
       exitCode: info.exit,
-      stdout: clip(output.data.output),
+      stdout: clip(output),
       stderr: "",
       durationMs: Date.now() - started,
+      error: outputError,
     }
   } catch (error) {
     if (shellID) await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
