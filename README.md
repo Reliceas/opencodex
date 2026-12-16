@@ -49,6 +49,8 @@ opencode harness run packages/harness/examples/autonomous-feature.json \
   --directory /path/to/project
 ```
 
+![OpenCodex harness dashboard](.github/assets/harness-dashboard.png)
+
 See [`packages/harness`](./packages/harness) for the workflow contract, API, artifact layout and roadmap.
 
 ### 🖼 Branding
