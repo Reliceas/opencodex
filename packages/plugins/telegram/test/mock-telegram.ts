@@ -9,6 +9,8 @@ let nextUpdateId = 1
 const stats: Record<string, number> = {}
 
 Bun.serve({
+  // Loopback only: the control endpoints are unauthenticated by design.
+  hostname: "127.0.0.1",
   port: Number(process.env.MOCK_TG_PORT ?? 4422),
   async fetch(req) {
     const url = new URL(req.url)
