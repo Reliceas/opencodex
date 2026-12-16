@@ -113,6 +113,28 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "anyOf": [
+        { "required": ["timeout"] },
+        {
+          "properties": {
+            "stages": {
+              "items": {
+                "if": {
+                  "required": ["humanApproval"],
+                  "properties": {
+                    "humanApproval": { "const": true }
+                  }
+                },
+                "then": { "required": ["timeout"] }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
   "$defs": {
     "budget": {
       "type": "object",
