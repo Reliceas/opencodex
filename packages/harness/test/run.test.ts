@@ -781,6 +781,9 @@ test("retries invalid structured stage output with validation feedback", async (
 
     expect(report.status).toBe("passed")
     expect(prompts).toHaveLength(2)
+    expect(prompts[0]).toContain("## Output contract")
+    expect(prompts[0]).toContain('Include this exact text: "DONE"')
+    expect(prompts[0]).toContain("Be valid JSON with no surrounding prose")
     expect(prompts[1]).toContain("Output validation failed")
     expect(prompts[1]).toContain('missing "DONE"')
     expect(prompts[1]).toContain("output is not valid JSON")

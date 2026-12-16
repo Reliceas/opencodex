@@ -422,7 +422,9 @@ async function runStageAttempt(
   const trace: Array<{ type: string; created?: number }> = []
 
   try {
-    const basePrompt = stage.review ? reviewPrompt(renderTemplate(stage.prompt, variables)) : renderTemplate(stage.prompt, variables)
+    const renderedPrompt = renderTemplate(stage.prompt, variables)
+    const contractedPrompt = stage.validate ? outputValidationPrompt(renderedPrompt, stage.validate) : renderedPrompt
+    const basePrompt = stage.review ? reviewPrompt(contractedPrompt) : contractedPrompt
     const prompt = previous || reviewFeedback ? repairPrompt(basePrompt, previous, reviewFeedback) : basePrompt
     result.prompt = prompt
     const session = await opencode.sessions.create({
@@ -616,6 +618,22 @@ async function collectSessionOutcome(opencode: HarnessClient, sessionID: string,
   result.cost = finalSession.cost
   result.tokens = finalSession.tokens
   result.output = await latestAssistantText(opencode, sessionID)
+}
+
+function outputValidationPrompt(basePrompt: string, validation: NonNullable<Stage["validate"]>) {
+  const requirements = [
+    validation.pattern !== undefined
+      ? `- Match the JavaScript regular expression ${JSON.stringify(validation.pattern)}`
+      : undefined,
+    ...(validation.contains ?? []).map((expected) => `- Include this exact text: ${JSON.stringify(expected)}`),
+    validation.json ? "- Be valid JSON with no surrounding prose, markdown fence or trailing explanation" : undefined,
+  ].filter((requirement): requirement is string => requirement !== undefined)
+  return [
+    basePrompt,
+    "---",
+    "## Output contract",
+    `Your final assistant response must satisfy every requirement before quality gates run:\n${requirements.join("\n")}`,
+  ].join("\n\n")
 }
 
 function validateStageOutput(stage: Stage, output: string) {

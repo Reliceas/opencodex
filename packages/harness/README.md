@@ -123,7 +123,7 @@ Workflow `timeout` applies to the whole run across stages, repairs, reviews and 
 
 ### Output validation
 
-A stage can declare a `validate` contract for the final assistant text before quality gates run. `pattern` is a JavaScript regular expression that must match, `contains` lists strings that must all appear, and `json: true` requires the entire output to parse as JSON. Failed validation marks the attempt failed, records the exact missing contract in `run.json` and uses the normal self-healing repair path when another `attempts` budget is available. Gates are skipped for an invalid attempt because its output contract has already failed.
+A stage can declare a `validate` contract for the final assistant text before quality gates run. The harness appends that contract to the stage prompt so the first attempt already knows the required shape. `pattern` is a JavaScript regular expression that must match, `contains` lists strings that must all appear, and `json: true` requires the entire output to parse as JSON without surrounding prose. Failed validation marks the attempt failed, records the exact missing contract in `run.json` and uses the normal self-healing repair path when another `attempts` budget is available. Gates are skipped for an invalid attempt because its output contract has already failed.
 
 ```json
 {
