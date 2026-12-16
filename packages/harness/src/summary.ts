@@ -153,12 +153,13 @@ export function renderArtifactHtml(scan: ArtifactScan): string {
   )
   const workflowRows = workflowSummaries(scan).map((summary) => {
     const rate = Math.round((summary.passed / summary.runs) * 100)
+    const color = rate >= 80 ? "#3fb950" : rate >= 50 ? "#d29922" : "#f85149"
     return `<tr>
 <td>${escapeHtml(summary.workflow)}</td>
 <td>${summary.runs}</td>
 <td>${summary.passed}</td>
 <td>${summary.failed}</td>
-<td><div class="meter" aria-hidden="true"><span style="width: ${rate}%"></span></div>${rate}%</td>
+<td><div class="meter" aria-hidden="true"><span style="width: ${rate}%; background: ${color}"></span></div>${rate}%</td>
 <td>${summary.attempts}</td>
 <td>${cost(summary.cost)}</td>
 <td>${tokenCount(summary.tokens)}</td>
