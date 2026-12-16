@@ -5,10 +5,11 @@ import path from "node:path"
 import { Agent } from "@opencode/schema/agent"
 import { Integration } from "@opencode/schema/integration"
 import { ServerInfo } from "@opencode/protocol/groups/server"
-import { Effect, Schedule, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { Session } from "@opencode/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { waitUntil } from "../../core/test/lib/eventually"
 import { CallbackBindRetryDelay } from "@opencode/core/plugin/provider/openai"
 import { ServerFetch } from "../src/fetch"
 
@@ -179,21 +180,19 @@ const isolated = Effect.gen(function* () {
 const connectOpenAI = (handler: Handler) =>
   Effect.gen(function* () {
     // Catalog endpoints no longer wait for plugin initialization.
-    yield* Effect.gen(function* () {
-      const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/integration")))
-      expect(response.status).toBe(200)
-      const body = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Integration.Info) }))(
-        yield* Effect.promise(() => response.json()),
-      )
-      return body.data.some(
-        (integration) =>
-          integration.id === "openai" &&
-          integration.methods.some((method) => method.type === "oauth" && method.id === "chatgpt-browser"),
-      )
-    }).pipe(
-      Effect.filterOrFail((ready) => ready),
-      Effect.retry(Schedule.spaced("10 millis")),
-      Effect.timeout("2 seconds"),
+    yield* waitUntil(
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/integration")))
+        expect(response.status).toBe(200)
+        const body = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Integration.Info) }))(
+          yield* Effect.promise(() => response.json()),
+        )
+        return body.data.some(
+          (integration) =>
+            integration.id === "openai" &&
+            integration.methods.some((method) => method.type === "oauth" && method.id === "chatgpt-browser"),
+        )
+      }),
     )
     return yield* Effect.promise(() =>
       handler(
@@ -632,21 +631,19 @@ it.live("routes pending requests through the Session's instance", () =>
     expect(yield* Effect.promise(() => globalForms.json())).toMatchObject({ data: [{ title: "Global form" }] })
 
     // Agent permission policy is installed by plugin activation.
-    yield* Effect.gen(function* () {
-      const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/agent")))
-      expect(response.status).toBe(200)
-      const body = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Agent.Info) }))(
-        yield* Effect.promise(() => response.json()),
-      )
-      return body.data.some(
-        (agent) =>
-          agent.id === "build" &&
-          agent.permissions.some((rule) => rule.action === "shell" && rule.resource === "*" && rule.effect === "ask"),
-      )
-    }).pipe(
-      Effect.filterOrFail((ready) => ready),
-      Effect.retry(Schedule.spaced("10 millis")),
-      Effect.timeout("2 seconds"),
+    yield* waitUntil(
+      Effect.gen(function* () {
+        const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/agent")))
+        expect(response.status).toBe(200)
+        const body = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Agent.Info) }))(
+          yield* Effect.promise(() => response.json()),
+        )
+        return body.data.some(
+          (agent) =>
+            agent.id === "build" &&
+            agent.permissions.some((rule) => rule.action === "shell" && rule.resource === "*" && rule.effect === "ask"),
+        )
+      }),
     )
     const createdPermission = yield* Effect.promise(() =>
       handler(
