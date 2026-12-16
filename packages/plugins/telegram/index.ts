@@ -363,7 +363,7 @@ export default Plugin.define({
     return () => {
       controller.abort()
       shared.instances.delete(instance)
-      if (shared.selected?.instance === instance) shared.selected = undefined
+      if (shared.selected?.instance === instance) shared.selected = { id: shared.selected.id }
       if (shared.snapshot?.instance === instance) shared.snapshot = undefined
       if (shared.lastActive === instance) shared.lastActive = undefined
       if (shared.instances.size === 0) {
@@ -387,7 +387,7 @@ interface SharedPoller {
   readonly abort: AbortController
   started: boolean
   lastActive?: TelegramInstance
-  selected?: { instance: TelegramInstance; id: string }
+  selected?: { instance?: TelegramInstance; id: string }
   snapshot?: { instance: TelegramInstance; ids: string[] }
 }
 
@@ -413,7 +413,9 @@ async function pollShared(
         // Finish validating /use before dispatching a subsequent prompt in the same batch.
         if (update.message?.text) {
           const owner = /^\/use \s*\d+\s*$/.test(update.message.text) ? shared.snapshot?.instance : undefined
-          const target = owner ?? shared.selected?.instance ?? shared.lastActive ?? primary
+          const selected = shared.selected?.instance
+          const target =
+            owner ?? (selected && live.includes(selected) ? selected : undefined) ?? shared.lastActive ?? primary
           await target.message(update.message.text, update.message.chat.id)
         }
         const callback = update.callback_query

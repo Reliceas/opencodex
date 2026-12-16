@@ -156,6 +156,19 @@ test("missing snapshot, bad numbers, child and stale IDs preserve selection", as
   expect(bot.prompts[0].sessionID).toBe("ses_a")
 })
 
+test("selection survives its workspace unloading instead of falling back silently", async () => {
+  await using remaining = await start()
+  remaining.sessions.splice(0, remaining.sessions.length, { id: "ses_other" }, { id: "ses_a" })
+  {
+    await using owner = await start()
+    await owner.emit("session.execution.succeeded", "ses_a")
+    await reply()
+    await reply("/use ses_a")
+  }
+  await reply("continue")
+  expect(remaining.prompts).toEqual([{ sessionID: "ses_a", text: "continue" }])
+})
+
 for (const type of ["permission.asked", "session.execution.succeeded"]) {
   test(`${type} adopts a root but ignores child activity`, async () => {
     await using bot = await start()
