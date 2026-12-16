@@ -10,6 +10,7 @@ import {
 import {
   allThemes,
   hasTheme,
+  isThemeSource,
   parseTheme,
   setCustomThemes,
   setSystemTheme,
@@ -66,8 +67,6 @@ function createThemeErrors() {
   }
 }
 
-const themeErrors = createThemeErrors()
-
 export type ThemeSource = Readonly<{
   discover(): Promise<Record<string, unknown>>
   subscribeRefresh?(refresh: () => void): () => void
@@ -118,12 +117,6 @@ type ThemeContextValue = {
   readonly ready: boolean
 }
 
-const [store, setStore] = createStore<State>({
-  mode: "dark",
-  lock: undefined,
-  active: "opencode",
-  ready: false,
-})
 const [themeSources, setThemeSources] = createSignal(allThemes())
 
 subscribeThemes(setThemeSources)
@@ -132,6 +125,14 @@ const themeContext = createSimpleContext({
   name: "Theme",
   init: (props: { mode: "dark" | "light"; source: ThemeSource }): ThemeContextValue => {
     const renderer = useRenderer()
+    const themeErrors = createThemeErrors()
+    const [store, setStore] = createStore<State>({
+      mode: "dark",
+      lock: undefined,
+      active: "opencode",
+      ready: false,
+    })
+    const [customSources, setCustomSources] = createSignal<Record<string, ThemeDocumentSource>>({})
     const configState = useConfig()
     const newDesigns = useNewDesigns()
     const config = configState.data
@@ -175,7 +176,11 @@ const themeContext = createSimpleContext({
       return themes
         .discover()
         .then((themes) => {
-          setCustomThemes(themes)
+          const discovered = Object.fromEntries(
+            Object.entries(themes).filter((entry): entry is [string, ThemeDocumentSource] => isThemeSource(entry[1])),
+          )
+          setCustomSources(discovered)
+          setCustomThemes(discovered)
         })
         .catch(() => setStore("active", "opencode"))
     }
@@ -313,7 +318,7 @@ const themeContext = createSimpleContext({
 
     const initStarted = performance.now()
     const selected = createMemo(() => {
-      const sources = available()
+      const sources = { ...available(), ...customSources() }
       const active = alias(store.active)
       const name = sources[active] ? active : "opencode"
       try {

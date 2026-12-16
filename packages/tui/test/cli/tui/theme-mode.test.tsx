@@ -126,6 +126,57 @@ test.each([
   }
 })
 
+test("theme providers isolate active themes and error delivery", async () => {
+  const invalid = { base: {}, light: {} }
+
+  async function mount(name: string) {
+    let themes: ReturnType<typeof useThemes> | undefined
+    let failure: ThemeError | undefined
+    const discovery = Promise.withResolvers<Record<string, unknown>>()
+
+    function Probe() {
+      const value = useThemes()
+      themes = value
+      value.onError((error) => (failure = error))
+      return <text>{value.selected}</text>
+    }
+
+    const app = await testRender(
+      () => (
+        <ConfigProvider config={createTuiResolvedConfig({ theme: { name } })}>
+          <ThemeProvider mode="dark" source={{ discover: () => discovery.promise }}>
+            <Probe />
+          </ThemeProvider>
+        </ConfigProvider>
+      ),
+      { width: 20, height: 2 },
+    )
+    app.renderer.start()
+    return {
+      app,
+      discovery,
+      failure: () => failure,
+      themes: () => themes,
+    }
+  }
+
+  const first = await mount("invalid-first")
+  const second = await mount("invalid-second")
+  first.discovery.resolve({ "invalid-first": invalid })
+  second.discovery.resolve({ "invalid-second": invalid })
+
+  try {
+    await wait(() => first.themes()?.ready === true && second.themes()?.ready === true)
+    expect(first.themes()?.selected).toBe("opencode")
+    expect(second.themes()?.selected).toBe("opencode")
+    expect(first.failure()?.name).toBe("invalid-first")
+    expect(second.failure()?.name).toBe("invalid-second")
+  } finally {
+    first.app.renderer.destroy()
+    second.app.renderer.destroy()
+  }
+})
+
 test("dialog surfaces are absolute and can be inherited through the theme context", async () => {
   let themes: ReturnType<typeof useThemes> | undefined
   let theme: ReturnType<typeof useTheme> | undefined
