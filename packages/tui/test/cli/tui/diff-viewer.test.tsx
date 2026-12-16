@@ -1874,8 +1874,14 @@ test("tree keyboard navigation skips collapsed children and returns to patches o
     const app = viewer.app
     await app.waitForFrame((frame) => frame.includes("▾ src"))
     const scroll = findScrollBox(app.renderer.root)!
+    const directory = app.renderer.root.findDescendantById("diff-folder-row-1")
+    if (!(directory instanceof BoxRenderable)) throw new Error("Missing nested directory row")
+    const inactiveBackground = directory.backgroundColor
     app.mockInput.pressKey("t")
     app.mockInput.pressArrow("up")
+    await app.renderOnce()
+    expect(directory.backgroundColor).not.toEqual(inactiveBackground)
+    expect(directory.backgroundColor.toInts()[3]).toBeGreaterThan(0)
     app.mockInput.pressArrow("left")
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("▸ a")
