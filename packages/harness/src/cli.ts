@@ -123,7 +123,9 @@ function parseCleanOptions(args: ReadonlyArray<string>) {
       }
       if (key === "--keep") {
         const keep = Number(value)
-        if (!Number.isInteger(keep) || keep < 0) throw new Error("--keep must be a non-negative integer")
+        if (value.trim() === "" || !Number.isInteger(keep) || keep < 0) {
+          throw new Error("--keep must be a non-negative integer")
+        }
         values.keep = keep
       } else values.olderThan = value
       index += 1

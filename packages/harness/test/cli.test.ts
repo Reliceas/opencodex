@@ -49,6 +49,17 @@ test("rejects another option as a missing run or report option value", async () 
   expect(dashOutputResult.stderr).not.toContain("Missing value for --output")
 })
 
+test("rejects a blank clean retention count", async () => {
+  const cli = path.resolve(import.meta.dir, "../src/cli.ts")
+  const spawned = Bun.spawn([process.execPath, cli, "clean", "--keep", ""], {
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+
+  expect(await spawned.exited).toBe(1)
+  expect(await new Response(spawned.stderr).text()).toContain("--keep must be a non-negative integer")
+})
+
 test("cleans artifact runs through the standalone CLI", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-clean-cli-test-"))
   const cli = path.resolve(import.meta.dir, "../src/cli.ts")
