@@ -111,7 +111,7 @@ function parseCompareOptions(args: ReadonlyArray<string>) {
     }
     if (key === "--format" || key === "--output") {
       const value = args[index + 1]
-      if (value === undefined) throw new Error(`Missing value for ${key}`)
+      if (value === undefined || value.startsWith("-")) throw new Error(`Missing value for ${key}`)
       if (key === "--output") values.output = value
       else if (value === "markdown" || value === "json" || value === "html") values.format = value
       else throw new Error(`Unknown comparison format: ${value}`)

@@ -73,6 +73,24 @@ test("does not turn subthreshold wall-clock noise into a regression", () => {
   expect(comparison.regressions).toHaveLength(0)
 })
 
+test("treats a previously passed stage missing from the candidate as a regression", () => {
+  const comparison = compareRunSummaries(
+    run({
+      id: "baseline",
+      status: "failed",
+      stages: [stage("implement", "passed", 1, 0.01, 100), stage("review", "failed", 1, 0.01, 100)],
+    }),
+    run({
+      id: "candidate",
+      status: "failed",
+      stages: [stage("review", "failed", 1, 0.01, 100)],
+    }),
+  )
+
+  expect(comparison.stages.find((stage) => stage.id === "implement")?.direction).toBe("regressed")
+  expect(comparison.regressions).toContain("Stage implement: passed → missing")
+})
+
 test("compares newest valid artifact runs and records selection notes", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-compare-artifacts-test-"))
   try {
@@ -87,6 +105,35 @@ test("compares newest valid artifact runs and records selection notes", async ()
     expect(comparison.baseline.id).toBe("new")
     expect(comparison.direction).toBe("unchanged")
     expect(comparison.notes).toContain("Baseline uses newest of 2 runs: new")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("ignores artifact runs with unparseable start times when selecting the newest run", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-compare-invalid-time-test-"))
+  try {
+    const baseline = path.join(root, "baseline")
+    const candidate = path.join(root, "candidate")
+    const invalid = path.join(baseline, "invalid")
+    await mkdir(invalid, { recursive: true })
+    await writeFile(
+      path.join(invalid, "run.json"),
+      JSON.stringify({
+        id: "invalid",
+        workflow: "demo",
+        task: "add validation",
+        status: "passed",
+        startedAt: "zzzz",
+        stages: [{ id: "implement", status: "passed", attempts: [{}] }],
+      }),
+    )
+    await writeRun(baseline, "valid", run({ id: "valid", startedAt: "2026-01-01T00:00:00.000Z" }))
+    await writeRun(candidate, "candidate", run({ id: "candidate", startedAt: "2026-01-02T00:00:00.000Z" }))
+
+    const comparison = await compareRunArtifacts(baseline, candidate)
+
+    expect(comparison.baseline.id).toBe("valid")
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -145,6 +192,28 @@ test("escapes untrusted artifact content in html comparison", () => {
   expect(html).not.toContain('<script>alert("x")</script>')
   expect(html).toContain("baseline&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;")
   expect(html).toContain("OpenCodex Harness comparison")
+})
+
+test("rejects another option as a missing compare output value", async () => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      path.resolve(import.meta.dir, "../src/cli.ts"),
+      "compare",
+      "baseline",
+      "candidate",
+      "--output",
+      "--fail-on-regression",
+    ],
+    {
+      cwd: path.resolve(import.meta.dir, ".."),
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+  )
+
+  expect(await child.exited).toBe(1)
+  expect(await new Response(child.stderr).text()).toContain("Missing value for --output")
 })
 
 async function writeRun(root: string, directory: string, report: RunSummary) {

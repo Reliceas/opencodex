@@ -287,7 +287,8 @@ function statusDirection(
   candidate: RunStageSummary["status"] | undefined,
 ): Exclude<ComparisonDirection, "mixed"> {
   if (baseline === candidate) return "unchanged"
-  if (baseline === undefined || candidate === undefined) return "changed"
+  if (baseline === undefined) return "changed"
+  if (candidate === undefined) return baseline === "passed" ? "regressed" : "changed"
   if (baseline === "passed" && candidate !== "passed") return "regressed"
   if (candidate === "passed" && baseline !== "passed") return "improved"
   return "changed"
