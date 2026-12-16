@@ -1055,8 +1055,9 @@ export async function writeArtifact(file: string, content: string) {
 }
 
 async function writeReport(runDirectory: string, report: RunReport) {
-  await writeArtifact(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
   await writeArtifact(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
+  // run.json is the completion marker consumed by reports and cleanup, so publish it last.
+  await writeArtifact(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
 }
 
 function clip(value: string, max = 20_000) {
