@@ -1092,7 +1092,7 @@ function App() {
         ? [
             {
               name: "opencode.update",
-              title: "Update OpenCode",
+              title: "Update OpenCodex",
               slash: { name: "update" },
               run: () => updater.open?.("manual"),
               category: "System",
