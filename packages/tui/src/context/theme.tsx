@@ -311,14 +311,14 @@ const themeContext = createSimpleContext({
       themeRefreshTimeouts.length = 0
     })
 
-    const available = themeSources
+    const available = createMemo(() => ({ ...themeSources(), ...customSources() }))
     // "opencode2" was the new theme's name before it became "opencode".
     const alias = (name: string) => (name === "opencode2" && !available().opencode2 ? "opencode" : name)
     const has = (name: string) => Boolean(name) && available()[alias(name)] !== undefined
 
     const initStarted = performance.now()
     const selected = createMemo(() => {
-      const sources = { ...available(), ...customSources() }
+      const sources = available()
       const active = alias(store.active)
       const name = sources[active] ? active : "opencode"
       try {
