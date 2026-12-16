@@ -10,7 +10,7 @@ export * as PortOwner from "./port-owner"
 export const describe = Effect.fnUntraced(function* (
   port: number,
   hostname?: string,
-  timeout: Duration.Input = "1 second",
+  timeout: Duration.Input = "5 seconds",
 ) {
   if (process.platform === "win32") return undefined
   const appProcess = yield* AppProcess.Service
