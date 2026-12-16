@@ -13,6 +13,7 @@ const PERMISSION_REJECTED_FEEDBACK =
 const EXECUTION_CLEANUP_GRACE_MS = 15_000
 const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 const COST_COMPARISON_EPSILON = 1e-9
+const BUDGET_WATCH_INTERVAL_MS = 500
 
 class WorkflowInterruptedError extends Error {}
 
@@ -319,6 +320,8 @@ async function runStage(
   const attempts: StageAttempt[] = []
   let budgetError: string | undefined
   for (let iteration = 1; iteration <= maxAttempts; iteration += 1) {
+    const priorStageCost = addCost(execution.stageUsage.cost, totalCost(attempts))
+    const priorStageTokens = addTokens(execution.stageUsage.tokens, totalTokens(attempts))
     const attempt = await runStageAttempt(
       opencode,
       workflow,
@@ -332,6 +335,18 @@ async function runStage(
       maxAttempts,
       attempts.at(-1) ?? (iteration === 1 ? execution.repair?.previous : undefined),
       execution.repair?.feedback,
+      {
+        workflow: {
+          budget: workflow.budget,
+          cost: addCost(execution.workflowUsage.cost, priorStageCost),
+          tokens: addTokens(execution.workflowUsage.tokens, priorStageTokens),
+        },
+        stage: {
+          budget: stage.budget,
+          cost: priorStageCost,
+          tokens: priorStageTokens,
+        },
+      },
     )
     attempts.push(attempt)
     const stageCost = addCost(execution.stageUsage.cost, totalCost(attempts))
@@ -388,6 +403,7 @@ async function runStageAttempt(
   maxAttempts: number,
   previous: StageAttempt | undefined,
   reviewFeedback: string | undefined,
+  budgetWatch: UsageBudgetWatch,
 ): Promise<StageAttempt> {
   const spec = workflow.agents[stage.agent]
   const startedAt = new Date().toISOString()
@@ -435,6 +451,7 @@ async function runStageAttempt(
     const first = await events.next()
     if (first.done) throw new Error("OpenCode event stream disconnected before the stage started")
 
+    let executionSettled = false
     const completed = (async () => {
       while (true) {
         const next = await events.next()
@@ -460,16 +477,28 @@ async function runStageAttempt(
         if (event.type === "session.execution.failed") throw new Error(event.data.error.message)
         if (event.type === "session.execution.interrupted") throw new Error(`Stage interrupted: ${event.data.reason}`)
       }
-    })()
+    })().finally(() => {
+      executionSettled = true
+    })
     // Cancellation can skip waitForCompletion; keep the stream rejection observed without consuming it here.
     void completed.catch(() => undefined)
 
     try {
       if (signal?.aborted) throw interruptedError(signal)
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
-      await waitForCompletion(completed, stage.timeout, signal, () =>
-        opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
+      // A poll already in flight can finish after terminal publication; it must not interrupt later work in the session.
+      const stopBudgetWatch = watchUsageBudgets(opencode, session.id, budgetWatch, () =>
+        executionSettled
+          ? Promise.resolve(false)
+          : opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
       )
+      try {
+        await waitForCompletion(completed, stage.timeout, signal, () =>
+          opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
+        )
+      } finally {
+        stopBudgetWatch()
+      }
     } finally {
       controller.abort()
       await events.return?.()
@@ -498,8 +527,82 @@ async function runStageAttempt(
 }
 
 
+type UsageBudgetWatch = {
+  readonly workflow: {
+    readonly budget: Workflow["budget"]
+    readonly cost?: number
+    readonly tokens?: TokenUsageInfo
+  }
+  readonly stage: {
+    readonly budget: Stage["budget"]
+    readonly cost?: number
+    readonly tokens?: TokenUsageInfo
+  }
+}
+
 type MutableStageAttempt = {
   -readonly [K in keyof StageAttempt]: K extends "gates" ? GateResult[] : StageAttempt[K]
+}
+
+function watchUsageBudgets(
+  opencode: HarnessClient,
+  sessionID: string,
+  budgetWatch: UsageBudgetWatch,
+  interrupt: () => Promise<unknown>,
+) {
+  if (!budgetWatch.workflow.budget && !budgetWatch.stage.budget) return () => undefined
+  const controller = new AbortController()
+  const loop = (async () => {
+    while (!controller.signal.aborted) {
+      if (await usageBudgetExceeded(opencode, sessionID, budgetWatch, interrupt).catch(() => false)) return
+      await sleep(BUDGET_WATCH_INTERVAL_MS, controller.signal)
+    }
+  })()
+  void loop.catch(() => undefined)
+  return () => controller.abort()
+}
+
+async function usageBudgetExceeded(
+  opencode: HarnessClient,
+  sessionID: string,
+  budgetWatch: UsageBudgetWatch,
+  interrupt: () => Promise<unknown>,
+) {
+  const current = await opencode.sessions.get({ sessionID })
+  const errors = [
+    usageBudgetError(
+      "Workflow",
+      budgetWatch.workflow.budget,
+      addCost(budgetWatch.workflow.cost, current.cost),
+      addTokens(budgetWatch.workflow.tokens, current.tokens),
+    ),
+    usageBudgetError(
+      "Stage",
+      budgetWatch.stage.budget,
+      addCost(budgetWatch.stage.cost, current.cost),
+      addTokens(budgetWatch.stage.tokens, current.tokens),
+    ),
+  ].filter((error): error is string => error !== undefined)
+  if (errors.length === 0) return false
+  return interrupt().then(
+    () => true,
+    () => false,
+  )
+}
+
+function sleep(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const listener = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", listener)
+      resolve()
+    }, ms)
+    signal.addEventListener("abort", listener, { once: true })
+  })
 }
 
 async function collectSessionOutcome(opencode: HarnessClient, sessionID: string, result: MutableStageAttempt) {

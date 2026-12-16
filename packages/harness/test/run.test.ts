@@ -1203,6 +1203,201 @@ test("workflow cost budget skips later stages", async () => {
   }
 })
 
+test("live budget watch interrupts an expensive execution", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-live-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "live-budget-demo",
+        budget: { cost: 0.01 },
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 3 }],
+      }),
+    )
+    const location = { directory: root }
+    const interrupts: string[] = []
+    const prompts: string[] = []
+    let releaseExecution!: () => void
+    const executionInterrupted = new Promise<void>((resolve) => {
+      releaseExecution = resolve
+    })
+    const usage = {
+      cost: 0.02,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-live-budget",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () => Promise.resolve({ id: "session-live-budget", cost: usage.cost, tokens: usage.tokens }),
+        prompt: (input: { readonly sessionID: string; readonly text: string }) => {
+          prompts.push(input.text)
+          return Promise.resolve({})
+        },
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          releaseExecution()
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await executionInterrupted
+            yield {
+              type: "session.execution.interrupted",
+              created: 2,
+              data: { sessionID: "session-live-budget", reason: "user" },
+            }
+          },
+        }),
+      },
+      message: {
+        list: () =>
+          Promise.resolve({
+            data: [
+              {
+                id: "message-live-budget",
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: "partial output" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client completes only after the live budget watch interrupts it.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("failed")
+    expect(prompts).toHaveLength(1)
+    expect(interrupts).toEqual(["session-live-budget"])
+    expect(report.stages[0]?.attempts).toHaveLength(1)
+    expect(report.stages[0]?.error).toContain("Stage interrupted: user")
+    expect(report.stages[0]?.error).toContain("Workflow budget exceeded: cost $0.0200 > $0.0100")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("late budget poll does not interrupt a completed session", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-late-budget-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "late-budget-demo",
+        budget: { cost: 0.01 },
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}" }],
+      }),
+    )
+    const location = { directory: root }
+    const interrupts: string[] = []
+    const usage = {
+      cost: 0.02,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    let usageRequests = 0
+    let releaseUsage!: (value: typeof usage) => void
+    const firstUsage = new Promise<typeof usage>((resolve) => {
+      releaseUsage = resolve
+    })
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-late-budget",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () => {
+          usageRequests += 1
+          if (usageRequests === 1) {
+            return firstUsage.then((value) => ({ id: "session-late-budget", cost: value.cost, tokens: value.tokens }))
+          }
+          return Promise.resolve({ id: "session-late-budget", cost: usage.cost, tokens: usage.tokens })
+        },
+        prompt: () => Promise.resolve({}),
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            yield { type: "session.execution.succeeded", created: 2, data: { sessionID: "session-late-budget" } }
+          },
+        }),
+      },
+      message: {
+        list: () =>
+          Promise.resolve({
+            data: [
+              {
+                id: "message-late-budget",
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: "implemented" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client holds the first live usage poll until after terminal publication.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+    releaseUsage(usage)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    expect(report.status).toBe("failed")
+    expect(report.stages[0]?.error).toContain("Workflow budget exceeded: cost $0.0200 > $0.0100")
+    expect(interrupts).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("review-driven repair loops the target stage until approval", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-loop-test-"))
