@@ -548,7 +548,7 @@ test("human approval stages leave permission requests for external clients", asy
             permissions: [{ action: "edit", resource: "*", effect: "ask" }],
           },
         },
-        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", humanApproval: true }],
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", humanApproval: true, timeout: 60_000 }],
       }),
     )
 

@@ -177,7 +177,7 @@ While a stage is running, the harness polls the session's accumulated usage and 
 }
 ```
 
-Use human approval with custom permission rules that set sensitive actions to `ask`; the preset `workspace-write` already allows shell commands without asking. Human approval is a pause point, not a separate UI: run through the integrated `opencode harness run` command while the session is visible in a TUI or Telegram client. In a standalone embedded run with no connected client, the request simply waits until the stage or workflow timeout. Timeouts, budgets, artifacts and repair loops still apply.
+Use human approval with custom permission rules that set sensitive actions to `ask`; the preset `workspace-write` already allows shell commands without asking. A human-approved stage must have a stage timeout or a workflow timeout, so an unattended standalone run cannot wait forever without writing its final report. Human approval is a pause point, not a separate UI: run through the integrated `opencode harness run` command while the session is visible in a TUI or Telegram client. In a standalone embedded run with no connected client, the request waits until that timeout. Timeouts, budgets, artifacts and repair loops still apply.
 
 Quality gates are trusted workflow-author commands executed through the OpenCode shell service; agent permission presets do not constrain them.
 

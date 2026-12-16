@@ -168,6 +168,7 @@ export function parseWorkflow(input: unknown): Workflow {
   )
   const stagesValue = array(root.stages, "workflow.stages")
   if (stagesValue.length === 0) throw new WorkflowError("workflow.stages must contain at least one stage")
+  const timeout = root.timeout === undefined ? undefined : positiveInteger(root.timeout, "workflow.timeout")
 
   const stages = stagesValue.map((stage, index) => parseStage(stage, `workflow.stages[${index}]`))
   const ids = new Set<string>()
@@ -175,6 +176,9 @@ export function parseWorkflow(input: unknown): Workflow {
     if (ids.has(stage.id)) throw new WorkflowError(`Duplicate stage id: ${stage.id}`)
     ids.add(stage.id)
     if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
+    if (stage.humanApproval && stage.timeout === undefined && timeout === undefined) {
+      throw new WorkflowError(`Stage ${stage.id} uses humanApproval without a stage or workflow timeout`)
+    }
     if (stage.review && stage.validate?.json) {
       throw new WorkflowError(`Stage ${stage.id} cannot require JSON output and use the review verdict contract`)
     }
@@ -197,7 +201,7 @@ export function parseWorkflow(input: unknown): Workflow {
     agents,
     stages,
     budget: parseBudget(root.budget, "workflow.budget"),
-    timeout: root.timeout === undefined ? undefined : positiveInteger(root.timeout, "workflow.timeout"),
+    timeout,
     gates: parseGates(root.gates, "workflow.gates"),
   }
 }

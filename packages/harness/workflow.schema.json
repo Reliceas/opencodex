@@ -91,7 +91,7 @@
           "validate": { "$ref": "#/$defs/outputValidation" },
           "humanApproval": {
             "type": "boolean",
-            "description": "Leave permission requests for a connected human client instead of auto-rejecting them"
+            "description": "Leave permission requests for a connected human client instead of auto-rejecting them; requires a stage or workflow timeout"
           },
           "gates": {
             "type": "array",
