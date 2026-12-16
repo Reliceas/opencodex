@@ -398,6 +398,27 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("clean", {
+          description: "Delete old harness run artifacts",
+          params: {
+            directory: Argument.String("directory").pipe(
+              Argument.withDescription("Artifact directory (default: .opencode-harness in the current directory)"),
+              Argument.optional,
+            ),
+            keep: Flag.Int("keep").pipe(
+              Flag.withDescription("Newest valid runs to keep"),
+              Flag.optional,
+            ),
+            olderThan: Flag.String("older-than").pipe(
+              Flag.withDescription("Only remove runs older than a duration such as 30m, 12h or 7d"),
+              Flag.optional,
+            ),
+            dryRun: Flag.Boolean("dry-run").pipe(
+              Flag.withDescription("Show what would be removed without deleting it"),
+              Flag.withDefault(false),
+            ),
+          },
+        }),
         Spec.make("compare", {
           description: "Compare two harness run artifacts",
           params: {

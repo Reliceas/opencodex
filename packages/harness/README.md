@@ -202,6 +202,16 @@ opencode harness report .opencode-harness --format html --output harness-dashboa
 
 The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control.
 
+Artifact directories are durable evidence, but local experiment sweeps can accumulate them quickly. Clean old valid runs while retaining the newest evidence:
+
+```bash
+opencode harness clean .opencode-harness --keep 10
+opencode harness clean .opencode-harness --keep 10 --older-than 7d
+opencode harness clean .opencode-harness --keep 10 --older-than 7d --dry-run
+```
+
+Cleanup only deletes valid completed runs outside the newest `--keep` count. Incomplete or malformed artifact directories are left untouched and reported as ignored, so an active or corrupted run is not mistaken for disposable evidence. `--older-than` accepts `ms`, `s`, `m`, `h` and `d` durations; `--dry-run` prints the same deletion plan without removing files.
+
 Compare a baseline run with a candidate run locally, as JSON for automation, or as a self-contained HTML comparison dashboard:
 
 ```bash
