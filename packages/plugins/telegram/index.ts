@@ -9,7 +9,11 @@ import { Plugin } from "@opencode/plugin"
  *   so the agent can be steered from a phone.
  *
  * Options: `token` (or TELEGRAM_BOT_TOKEN), `chatId` (or TELEGRAM_CHAT_ID).
- * With no chatId, the first chat that messages the bot is adopted as the owner.
+ * With no chatId, the first chat that messages the bot is adopted as the owner and
+ * persisted in plugin storage, so a restart does not let a different chat adopt the bot.
+ *
+ * Known limitation: one bot token can only be long-polled by one process — running two
+ * OpenCodex servers with the same token makes them steal each other's updates.
  */
 
 interface PendingPermission {
@@ -32,27 +36,39 @@ interface TelegramUpdate {
   }
 }
 
+const MAX_PENDING = 100
+const STORAGE_KEY = "ownerChat"
+
 export default Plugin.define({
   id: "opencodex.telegram",
   async setup(ctx) {
     const token = stringOption(ctx.options.token) ?? process.env.TELEGRAM_BOT_TOKEN
     if (!token) return
-    let ownerChat = stringOption(ctx.options.chatId) ?? process.env.TELEGRAM_CHAT_ID
+    // Overridable for tests; production traffic goes to api.telegram.org.
+    const apiBase = (
+      stringOption(ctx.options.apiBase) ??
+      process.env.TELEGRAM_API_BASE ??
+      "https://api.telegram.org"
+    ).replace(/\/+$/, "")
+    let ownerChat =
+      stringOption(ctx.options.chatId) ??
+      process.env.TELEGRAM_CHAT_ID ??
+      (await ctx.storage.get(STORAGE_KEY).then((value) => stringOption(value), () => undefined))
     const silent = ctx.options.silent !== false
 
     const controller = new AbortController()
+    // Keyed by request ID: callback data carries it, so a stale button after a restart
+    // can never match a different pending request.
     const pending = new Map<string, PendingPermission>()
-    const byRequest = new Map<string, string>()
-    let counter = 0
     // The session a plain Telegram text prompt goes to: the last one that was active.
     let lastActiveSession: string | undefined
 
-    async function api<T = unknown>(method: string, body: Record<string, unknown>): Promise<T> {
-      const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    async function api<T = unknown>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+      const response = await fetch(`${apiBase}/bot${token}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: signal ?? controller.signal,
       })
       const result = (await response.json()) as { ok: boolean; result: T; description?: string }
       if (!result.ok) throw new Error(`telegram ${method}: ${result.description ?? response.status}`)
@@ -92,12 +108,24 @@ export default Plugin.define({
       return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
 
-    async function sessionTitle(sessionID: string) {
-      try {
-        const session = await ctx.session.get({ sessionID })
-        return session.title ?? undefined
-      } catch {
-        return undefined
+    async function sessionGet(sessionID: string) {
+      return ctx.session.get({ sessionID }).catch(() => undefined)
+    }
+
+    async function rootSessions() {
+      const result = await ctx.session
+        .list({ parentID: null, order: "desc" })
+        .then((value) => value.data)
+        .catch(() => [])
+      return result
+    }
+
+    function trackPermission(entry: PendingPermission) {
+      pending.set(entry.requestID, entry)
+      // Evict the oldest entries when nobody answers, so a long-running server doesn't grow the map.
+      if (pending.size > MAX_PENDING) {
+        const oldest = pending.keys().next().value
+        if (oldest) pending.delete(oldest)
       }
     }
 
@@ -108,16 +136,15 @@ export default Plugin.define({
       resources: ReadonlyArray<string>
       message?: string
     }) {
+      markActive()
       lastActiveSession = request.sessionID
-      const key = `p${++counter}`
       const entry: PendingPermission = {
         sessionID: request.sessionID,
         requestID: request.id,
         action: request.action,
       }
-      pending.set(key, entry)
-      byRequest.set(request.id, key)
-      const title = await sessionTitle(request.sessionID)
+      trackPermission(entry)
+      const title = (await sessionGet(request.sessionID))?.title ?? undefined
       const resources = request.resources
         .slice(0, 5)
         .map((item) => `<code>${escapeHtml(item)}</code>`)
@@ -133,17 +160,17 @@ export default Plugin.define({
           .join("\n"),
         [
           [
-            { text: "✅ Once", callback_data: `${key}:once` },
-            { text: "🔁 Always", callback_data: `${key}:always` },
-            { text: "❌ Reject", callback_data: `${key}:reject` },
+            { text: "✅ Once", callback_data: `${request.id}:once` },
+            { text: "🔁 Always", callback_data: `${request.id}:always` },
+            { text: "❌ Reject", callback_data: `${request.id}:reject` },
           ],
         ],
       )
-      if (messageID) entry.messageID = messageID
+      if (messageID && pending.get(request.id) === entry) entry.messageID = messageID
     }
 
-    async function decide(key: string, decision: "once" | "always" | "reject", callbackID: string) {
-      const entry = pending.get(key)
+    async function decide(requestID: string, decision: "once" | "always" | "reject", callbackID: string) {
+      const entry = pending.get(requestID)
       const labels = { once: "✅ allowed once", always: "🔁 always allowed", reject: "❌ rejected" }
       if (!entry) {
         await api("answerCallbackQuery", { callback_query_id: callbackID, text: "Request no longer pending" }).catch(
@@ -151,26 +178,27 @@ export default Plugin.define({
         )
         return
       }
+      // Remove before replying: the `permission.replied` event from our own reply must not
+      // find the entry and overwrite the "via Telegram" edit.
+      pending.delete(requestID)
       try {
         await ctx.permission.reply({ sessionID: entry.sessionID, requestID: entry.requestID, decision })
-        await api("answerCallbackQuery", { callback_query_id: callbackID, text: labels[decision] }).catch(() => {})
-        if (entry.messageID)
-          await edit(
-            entry.messageID,
-            `🔐 <code>${escapeHtml(entry.action)}</code> — <b>${labels[decision]}</b> via Telegram`,
-          )
       } catch {
+        trackPermission(entry)
         await api("answerCallbackQuery", { callback_query_id: callbackID, text: "Reply failed" }).catch(() => {})
         return
       }
-      pending.delete(key)
-      byRequest.delete(entry.requestID)
+      await api("answerCallbackQuery", { callback_query_id: callbackID, text: labels[decision] }).catch(() => {})
+      if (entry.messageID)
+        await edit(entry.messageID, `🔐 <code>${escapeHtml(entry.action)}</code> — <b>${labels[decision]}</b> via Telegram`)
     }
 
     async function answerText(text: string, chatID: number) {
-      // Adopt the first chat that talks to the bot when no owner is configured.
+      // Adopt the first chat that talks to the bot when no owner is configured, and persist
+      // the adoption so a restart can't re-adopt a different chat.
       if (!ownerChat) {
         ownerChat = String(chatID)
+        await ctx.storage.set(STORAGE_KEY, ownerChat).catch(() => {})
         await send(
           "👋 <b>OpenCodex connected.</b> This chat is now the owner. Send text to prompt the agent, /status for sessions.",
         )
@@ -179,10 +207,7 @@ export default Plugin.define({
       if (String(chatID) !== ownerChat) return
 
       if (text === "/status") {
-        const sessions = await ctx.session
-          .list({ parentID: null })
-          .then((result) => result.data)
-          .catch(() => [])
+        const sessions = await rootSessions()
         if (sessions.length === 0) {
           await send("No sessions yet.")
           return
@@ -203,7 +228,7 @@ export default Plugin.define({
         return
       }
 
-      const target = lastActiveSession ?? (await latestSession())
+      const target = lastActiveSession ?? (await rootSessions())[0]?.id
       if (!target) {
         await send("No session to prompt yet — start one in OpenCodex first.")
         return
@@ -217,78 +242,151 @@ export default Plugin.define({
       }
     }
 
-    async function latestSession() {
-      const sessions = await ctx.session
-        .list({ parentID: null })
-        .then((result) => result.data)
-        .catch(() => [])
-      return sessions[0]?.id
-    }
 
-    async function poll() {
-      let offset = 0
+    // The subscription can end when the server stream errors or reconnects; keep resubscribing
+    // until the plugin unloads, or notifications silently die.
+    async function events() {
       while (!controller.signal.aborted) {
         try {
-          const updates = await api<TelegramUpdate[]>("getUpdates", {
-            offset,
-            timeout: 25,
-            allowed_updates: ["message", "callback_query"],
-          })
-          for (const update of updates) {
-            offset = update.update_id + 1
-            if (update.message?.text) void answerText(update.message.text, update.message.chat.id)
-            if (update.callback_query?.data) {
-              const [key, decision] = update.callback_query.data.split(":")
-              if (decision === "once" || decision === "always" || decision === "reject")
-                void decide(key, decision, update.callback_query.id)
+          for await (const event of ctx.event.subscribe({
+            types: ["permission.asked", "permission.replied", "session.execution.succeeded"],
+          })) {
+            if (controller.signal.aborted) return
+            if (event.type === "permission.asked") {
+              void notifyPermission(event.data)
+            }
+            if (event.type === "permission.replied") {
+              // Answered elsewhere (the TUI): close out the Telegram buttons so they don't look live.
+              const entry = pending.get(event.data.requestID)
+              if (entry) {
+                pending.delete(event.data.requestID)
+                if (entry.messageID)
+                  void edit(
+                    entry.messageID,
+                    `🔐 <code>${escapeHtml(entry.action)}</code> — answered in terminal (${escapeHtml(event.data.reply)})`,
+                  )
+              }
+            }
+            if (event.type === "session.execution.succeeded") {
+              markActive()
+              lastActiveSession = event.data.sessionID
+              const session = await sessionGet(event.data.sessionID)
+              if (!session || session.parentID) continue
+              void send(
+                `✅ <b>Turn finished</b>${session.title ? `: <b>${escapeHtml(session.title)}</b>` : ""}\nReply with text to continue the session.`,
+              )
             }
           }
         } catch {
           if (controller.signal.aborted) return
-          await new Promise((resolve) => setTimeout(resolve, 5_000))
         }
+        if (!controller.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 2_000))
       }
     }
 
-    async function events() {
-      for await (const event of ctx.event.subscribe({
-        types: ["permission.asked", "permission.replied", "session.execution.succeeded"],
-      })) {
-        if (controller.signal.aborted) return
-        if (event.type === "permission.asked") {
-          void notifyPermission(event.data)
-        }
-        if (event.type === "permission.replied") {
-          // Answered elsewhere (the TUI): close out the Telegram buttons so they don't look live.
-          const key = byRequest.get(event.data.requestID)
-          const entry = key && pending.get(key)
-          if (key && entry) {
-            pending.delete(key)
-            byRequest.delete(event.data.requestID)
-            if (entry.messageID)
-              void edit(
-                entry.messageID,
-                `🔐 <code>${escapeHtml(entry.action)}</code> — answered in terminal (${escapeHtml(event.data.reply)})`,
-              )
-          }
-        }
-        if (event.type === "session.execution.succeeded") {
-          lastActiveSession = event.data.sessionID
-          const title = await sessionTitle(event.data.sessionID)
-          const session = await ctx.session.get({ sessionID: event.data.sessionID }).catch(() => undefined)
-          if (session?.parentID) continue
-          void send(
-            `✅ <b>Turn finished</b>${title ? `: <b>${escapeHtml(title)}</b>` : ""}\nReply with text to continue the session.`,
-          )
-        }
-      }
+    let markActive = () => {}
+    // One bot token can only be long-polled by a single consumer, and a server can host
+    // several locations — each running its own instance of this plugin. Polling is shared
+    // per token across the process and updates fan out to every instance: button callbacks
+    // are claimed by the instance holding that pending request, and plain messages are
+    // answered by the primary (first-registered) instance only, so prompts are not duplicated.
+    const key = `${apiBase}|${token}`
+    let shared = pollers.get(key)
+    if (!shared) {
+      shared = { instances: new Set(), abort: new AbortController(), started: false }
+      pollers.set(key, shared)
     }
-
-    void poll()
+    const instance: TelegramInstance = {
+      aborted: () => controller.signal.aborted,
+      owns: (requestID) => pending.has(requestID),
+      message: (text, chatID) => void answerText(text, chatID),
+      callback: (data, callbackID) => {
+        const [requestID, decision] = data.split(":")
+        if (!requestID.startsWith("per_")) return
+        if (decision !== "once" && decision !== "always" && decision !== "reject") return
+        if (!pending.has(requestID)) return
+        void decide(requestID, decision, callbackID)
+      },
+      staleCallback: (callbackID) => {
+        void api("answerCallbackQuery", { callback_query_id: callbackID, text: "Request no longer pending" }).catch(
+          () => {},
+        )
+      },
+    }
+    markActive = () => {
+      shared.lastActive = instance
+    }
+    shared.instances.add(instance)
+    if (!shared.started) {
+      shared.started = true
+      // Use the poller's own signal, not this instance's: the instance that started polling
+      // can unload while others stay active, and polling must outlive it.
+      void pollShared(shared, (body) => api<TelegramUpdate[]>("getUpdates", body, shared.abort.signal))
+    }
     void events()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      shared.instances.delete(instance)
+      if (shared.instances.size === 0) {
+        shared.abort.abort()
+        pollers.delete(key)
+      }
+    }
   },
 })
+
+interface TelegramInstance {
+  readonly aborted: () => boolean
+  readonly owns: (requestID: string) => boolean
+  readonly message: (text: string, chatID: number) => void
+  readonly callback: (data: string, callbackID: string) => void
+  readonly staleCallback: (callbackID: string) => void
+}
+
+interface SharedPoller {
+  readonly instances: Set<TelegramInstance>
+  readonly abort: AbortController
+  started: boolean
+  lastActive?: TelegramInstance
+}
+
+const pollers = new Map<string, SharedPoller>()
+
+async function pollShared(
+  shared: SharedPoller,
+  getUpdates: (body: Record<string, unknown>) => Promise<TelegramUpdate[]>,
+) {
+  let offset = 0
+  while (!shared.abort.signal.aborted) {
+    try {
+      const updates = await getUpdates({
+        offset,
+        timeout: 25,
+        allowed_updates: ["message", "callback_query"],
+      })
+      for (const update of updates) {
+        offset = update.update_id + 1
+        const live = [...shared.instances].filter((instance) => !instance.aborted())
+        const primary = live[0]
+        if (!primary) break
+        // Text goes to the instance that last notified (permission or finished turn),
+        // so "reply to continue" continues the session the message was about.
+        const target = shared.lastActive && live.includes(shared.lastActive) ? shared.lastActive : primary
+        if (update.message?.text) target.message(update.message.text, update.message.chat.id)
+        const callback = update.callback_query
+        if (callback?.data) {
+          const requestID = callback.data.split(":")[0]
+          const owner = live.find((instance) => instance.owns(requestID))
+          if (owner) owner.callback(callback.data, callback.id)
+          else primary.staleCallback(callback.id)
+        }
+      }
+    } catch {
+      if (shared.abort.signal.aborted) return
+      await new Promise((resolve) => setTimeout(resolve, 5_000))
+    }
+  }
+}
 
 function stringOption(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined

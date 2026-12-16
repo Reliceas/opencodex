@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { OpenCodeClient, TokenUsageInfo } from "@opencode/client"
 import { loadWorkflow, renderTemplate } from "./workflow"
@@ -109,7 +109,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     `${stamp}-${randomUUID().slice(0, 8)}`,
   )
   await mkdir(path.join(runDirectory, "stages"), { recursive: true })
-  await writeArtifact(path.join(runDirectory, "workflow.json"), await readFile(options.workflow, "utf8"))
+  await writeArtifact(path.join(runDirectory, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`)
 
   const startedAt = new Date().toISOString()
   const stages: StageResult[] = []
