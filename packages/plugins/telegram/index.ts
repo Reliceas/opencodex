@@ -63,12 +63,12 @@ export default Plugin.define({
     // The session a plain Telegram text prompt goes to: the last one that was active.
     let lastActiveSession: string | undefined
 
-    async function api<T = unknown>(method: string, body: Record<string, unknown>): Promise<T> {
+    async function api<T = unknown>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
       const response = await fetch(`${apiBase}/bot${token}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: signal ?? controller.signal,
       })
       const result = (await response.json()) as { ok: boolean; result: T; description?: string }
       if (!result.ok) throw new Error(`telegram ${method}: ${result.description ?? response.status}`)
@@ -136,6 +136,7 @@ export default Plugin.define({
       resources: ReadonlyArray<string>
       message?: string
     }) {
+      markActive()
       lastActiveSession = request.sessionID
       const entry: PendingPermission = {
         sessionID: request.sessionID,
@@ -267,6 +268,7 @@ export default Plugin.define({
               }
             }
             if (event.type === "session.execution.succeeded") {
+              markActive()
               lastActiveSession = event.data.sessionID
               const session = await sessionGet(event.data.sessionID)
               if (!session || session.parentID) continue
@@ -282,6 +284,7 @@ export default Plugin.define({
       }
     }
 
+    let markActive = () => {}
     // One bot token can only be long-polled by a single consumer, and a server can host
     // several locations — each running its own instance of this plugin. Polling is shared
     // per token across the process and updates fan out to every instance: button callbacks
@@ -310,10 +313,15 @@ export default Plugin.define({
         )
       },
     }
+    markActive = () => {
+      shared.lastActive = instance
+    }
     shared.instances.add(instance)
     if (!shared.started) {
       shared.started = true
-      void pollShared(shared, (body) => api<TelegramUpdate[]>("getUpdates", body))
+      // Use the poller's own signal, not this instance's: the instance that started polling
+      // can unload while others stay active, and polling must outlive it.
+      void pollShared(shared, (body) => api<TelegramUpdate[]>("getUpdates", body, shared.abort.signal))
     }
     void events()
     return () => {
@@ -339,6 +347,7 @@ interface SharedPoller {
   readonly instances: Set<TelegramInstance>
   readonly abort: AbortController
   started: boolean
+  lastActive?: TelegramInstance
 }
 
 const pollers = new Map<string, SharedPoller>()
@@ -360,7 +369,10 @@ async function pollShared(
         const live = [...shared.instances].filter((instance) => !instance.aborted())
         const primary = live[0]
         if (!primary) break
-        if (update.message?.text) primary.message(update.message.text, update.message.chat.id)
+        // Text goes to the instance that last notified (permission or finished turn),
+        // so "reply to continue" continues the session the message was about.
+        const target = shared.lastActive && live.includes(shared.lastActive) ? shared.lastActive : primary
+        if (update.message?.text) target.message(update.message.text, update.message.chat.id)
         const callback = update.callback_query
         if (callback?.data) {
           const requestID = callback.data.split(":")[0]
