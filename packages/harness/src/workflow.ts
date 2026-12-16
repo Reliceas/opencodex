@@ -71,6 +71,8 @@ export type Stage = {
   readonly review?: ReviewSpec
   /** Final assistant output contract validated before stage gates run. */
   readonly validate?: OutputValidation
+  /** Leave permission requests for a connected human client instead of auto-rejecting them. */
+  readonly humanApproval?: boolean
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -255,7 +257,7 @@ function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
   assertKeys(
     value,
-    ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "validate", "gates"],
+    ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "validate", "humanApproval", "gates"],
     path,
   )
   const id = requiredString(value.id, `${path}.id`)
@@ -272,6 +274,7 @@ function parseStage(input: unknown, path: string): Stage {
     budget: parseBudget(value.budget, `${path}.budget`),
     review: parseReview(value.review, `${path}.review`),
     validate: parseOutputValidation(value.validate, `${path}.validate`),
+    humanApproval: optionalBoolean(value.humanApproval, `${path}.humanApproval`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
 }

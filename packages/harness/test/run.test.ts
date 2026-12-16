@@ -535,6 +535,121 @@ stages:
   }
 })
 
+test("human approval stages leave permission requests for external clients", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-human-approval-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "human-approval-demo",
+        agents: {
+          builder: {
+            permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+          },
+        },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", humanApproval: true }],
+      }),
+    )
+
+    const permissionReplies: Array<{ readonly requestID: string; readonly decision: string }> = []
+    let releasePrompt!: () => void
+    const prompted = new Promise<void>((resolve) => {
+      releasePrompt = resolve
+    })
+    const location = { directory: root }
+    const scripted = {
+      sessions: {
+        create: () =>
+          Promise.resolve({
+            id: "session-human-approval",
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          }),
+        get: () =>
+          Promise.resolve({
+            id: "session-human-approval",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: () => {
+          releasePrompt()
+          return Promise.resolve({})
+        },
+        interrupt: () => Promise.resolve({ interrupted: true }),
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "server.connected" }
+            await prompted
+            yield {
+              type: "permission.asked",
+              created: 2,
+              data: {
+                id: "permission-human",
+                sessionID: "session-human-approval",
+                action: "edit",
+                resources: ["*"],
+              },
+            }
+            yield {
+              type: "session.execution.succeeded",
+              created: 3,
+              data: { sessionID: "session-human-approval" },
+            }
+          },
+        }),
+      },
+      message: {
+        list: () =>
+          Promise.resolve({
+            data: [
+              {
+                id: "message-human-approval",
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: "approved implementation" }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {
+        reply: (input: { readonly requestID: string; readonly decision: "once" | "always" | "reject" }) => {
+          permissionReplies.push(input)
+          return Promise.resolve()
+        },
+      },
+    }
+    // SAFETY: this scripted client implements the narrow behavioral surface runWorkflow consumes; generated transport
+    // types require unrelated fields that would make the orchestration test depend on API representation details.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(permissionReplies).toEqual([])
+    expect(await Bun.file(path.join(report.runDirectory, "stages", "implement.events.json")).text()).toContain(
+      "permission.asked",
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("retries a failed quality gate with repair feedback and records both attempts", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-retry-test-"))
   try {

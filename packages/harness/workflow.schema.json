@@ -89,6 +89,10 @@
           "budget": { "$ref": "#/$defs/budget" },
           "review": { "$ref": "#/$defs/review" },
           "validate": { "$ref": "#/$defs/outputValidation" },
+          "humanApproval": {
+            "type": "boolean",
+            "description": "Leave permission requests for a connected human client instead of auto-rejecting them"
+          },
           "gates": {
             "type": "array",
             "items": { "$ref": "#/$defs/gate" }

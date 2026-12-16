@@ -329,6 +329,23 @@ stages:
     ).toThrow("must define pattern, contains or json")
   })
 
+  test("parses and validates human approval stages", () => {
+    const workflow = parseWorkflow({
+      name: "approval",
+      agents: { build: {} },
+      stages: [{ id: "implement", agent: "build", prompt: "hello", humanApproval: true }],
+    })
+
+    expect(workflow.stages[0]?.humanApproval).toBe(true)
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", humanApproval: "yes" }],
+      }),
+    ).toThrow("workflow.stages[0].humanApproval")
+  })
+
   test("rejects JSON output validation on structured reviews", () => {
     expect(() =>
       parseWorkflow({
