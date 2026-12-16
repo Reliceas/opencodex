@@ -169,6 +169,16 @@ test("selection survives its workspace unloading instead of falling back silentl
   expect(remaining.prompts).toEqual([{ sessionID: "ses_a", text: "continue" }])
 })
 
+test("deleting the selected session resets targeting and notifies the owner", async () => {
+  await using bot = await start()
+  await reply("/use ses_b")
+  bot.sessions.splice(1, 1)
+  await bot.emit("session.deleted", "ses_b")
+  expect(await reply()).toContain("was deleted")
+  await reply("hello")
+  expect(bot.prompts).toEqual([{ sessionID: "ses_a", text: "hello" }])
+})
+
 for (const type of ["permission.asked", "session.execution.succeeded"]) {
   test(`${type} adopts a root but ignores child activity`, async () => {
     await using bot = await start()

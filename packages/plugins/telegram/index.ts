@@ -293,9 +293,24 @@ export default Plugin.define({
       while (!controller.signal.aborted) {
         try {
           for await (const event of ctx.event.subscribe({
-            types: ["permission.asked", "permission.replied", "session.execution.succeeded"],
+            types: [
+              "permission.asked",
+              "permission.replied",
+              "session.execution.succeeded",
+              "session.deleted",
+            ],
           })) {
             if (controller.signal.aborted) return
+            if (event.type === "session.deleted") {
+              if (recent === event.data.sessionID) recent = undefined
+              if (shared.selected?.id === event.data.sessionID) {
+                shared.selected = undefined
+                void send(
+                  `⚠️ Selected session <code>${escapeHtml(event.data.sessionID)}</code> was deleted. Prompts now use the latest session; use /status to choose another one.`,
+                )
+              }
+              continue
+            }
             if (event.type === "permission.asked") {
               void notifyPermission(event.data)
             }
