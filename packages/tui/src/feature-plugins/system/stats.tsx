@@ -138,7 +138,7 @@ export function StatsPoster(props: { stats: SessionStatsInfo }) {
 }
 
 function StatsPage(props: { context: Plugin.Context; onClose: () => void }) {
-  const [result] = createResource(() => {
+  const [result, { refetch }] = createResource(() => {
     const now = new Date()
     return props.context.client.experimental.session.stats({
       from: new Date(now.getFullYear(), 0, 1).getTime(),
@@ -149,7 +149,10 @@ function StatsPage(props: { context: Plugin.Context; onClose: () => void }) {
   const theme = useTheme()
 
   props.context.keymap.layer(() => ({
-    commands: [{ bind: "escape", title: "back", run: props.onClose }],
+    commands: [
+      { bind: "escape", title: "back", run: props.onClose },
+      { bind: "r", title: "retry", enabled: result.state === "errored", run: () => void refetch() },
+    ],
   }))
 
   return (
@@ -165,10 +168,8 @@ function StatsPage(props: { context: Plugin.Context; onClose: () => void }) {
         }}
       >
         <Show
-          when={!result.error}
-          fallback={
-            <text fg={theme.text.feedback.error.base}>Could not load stats. Reopen /stats to try again.</text>
-          }
+          when={result.state !== "errored"}
+          fallback={<text fg={theme.text.feedback.error.base}>Could not load stats. Press r to retry.</text>}
         >
           <Show when={result()} fallback={<text fg={theme.text.muted}>Gathering your stats…</text>}>
             {(value) => <StatsPoster stats={value()} />}
