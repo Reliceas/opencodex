@@ -15,6 +15,7 @@
   "files": [
     "dist",
     "examples",
+    "src",
     "workflow.schema.json"
   ],
   "exports": {
