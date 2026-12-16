@@ -955,8 +955,8 @@ function recordRunUsage(report: { stages: ReadonlyArray<StageResult>; cost?: num
   report.tokens = totalTokens(report.stages)
 }
 
-async function writeArtifact(file: string, content: string) {
-  const temporary = `${file}.${randomUUID()}.tmp`
+export async function writeArtifact(file: string, content: string) {
+  const temporary = path.join(path.dirname(file), `.tmp-${randomUUID()}`)
   await writeFile(temporary, content)
   try {
     await rename(temporary, file)
