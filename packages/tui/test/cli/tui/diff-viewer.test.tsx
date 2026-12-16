@@ -1865,7 +1865,48 @@ test.each([20, 32])("Tab and file clicks never redirect scrolling keys into the 
   }
 })
 
-test("folders are mouse controlled and n/p reveal files inside collapsed folders", async () => {
+test("tree keyboard navigation skips collapsed children and returns to patches on Enter or Escape", async () => {
+  const viewer = await renderDiffViewer(
+    ["src/a/first.txt", "src/b/second.txt", "test/third.txt"].map((file) => ({ ...hunkDiff[0], file })),
+    { width: 160, height: 20, kittyKeyboard: true },
+  )
+  try {
+    const app = viewer.app
+    await app.waitForFrame((frame) => frame.includes("▾ src"))
+    const scroll = findScrollBox(app.renderer.root)!
+    app.mockInput.pressKey("t")
+    app.mockInput.pressArrow("up")
+    app.mockInput.pressArrow("left")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("▸ a")
+    app.mockInput.pressArrow("right")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("▾ a")
+    app.mockInput.pressArrow("left")
+    app.mockInput.pressArrow("down")
+    app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(scroll.scrollTop).toBe(0)
+    app.mockInput.pressEnter()
+    await app.flush()
+    expect(app.captureCharFrame().split("\n")[scroll.viewport.y]).toContain("src/b/second.txt")
+    const top = scroll.scrollTop
+    app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(scroll.scrollTop).toBe(top + 1)
+    app.mockInput.pressKey("t")
+    app.mockInput.pressArrow("up")
+    app.mockInput.pressEscape()
+    app.mockInput.pressArrow("up")
+    await app.renderOnce()
+    expect(viewer.current().type).toBe("plugin")
+    expect(scroll.scrollTop).toBe(top)
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})
+
+test("folder clicks and n/p reveal files inside collapsed folders", async () => {
   const viewer = await renderDiffViewer(
     [
       { ...hunkDiff[0], file: "src/a/first.txt" },

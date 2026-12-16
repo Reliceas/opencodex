@@ -354,6 +354,14 @@ export function DiffViewerContent(props: {
   )
   const fileTree = createMemo(() => buildFileTree(files()))
   const [expandedFileNodes, setExpandedFileNodes] = createSignal<ReadonlySet<number>>(new Set())
+  const treeRows = createMemo(() => flattenFileTree(fileTree(), expandedFileNodes()))
+  const [treeCursor, setTreeCursor] = createSignal<number>()
+  const focusPatches = () => {
+    setTreeCursor(undefined)
+  }
+  createEffect(() => {
+    if (!showFileTree() || props.loading || props.error) focusPatches()
+  })
   const [selectedFileIndex, setSelectedFileIndex] = createSignal<number | undefined>()
   const [reviewedFileNames, setReviewedFileNames] = createSignal<ReadonlySet<string>>(new Set())
   const [exhaustedFileIndex, setExhaustedFileIndex] = createSignal<number | undefined>()
@@ -369,6 +377,7 @@ export function DiffViewerContent(props: {
 
   createEffect(() => {
     setExpandedFileNodes(allExpandedFileTreeDirectories(fileTree()))
+    focusPatches()
     setSelectedFileIndex(undefined)
     setSelectedHunk(undefined)
     setReviewedFileNames(new Set<string>())
@@ -406,6 +415,7 @@ export function DiffViewerContent(props: {
   }
 
   const selectPatchFile = (fileIndex: number) => {
+    focusPatches()
     setPendingPatchScrollFileIndex(undefined)
     setExhaustedFileIndex(undefined)
     revealFileTreeFile(fileIndex)
@@ -542,7 +552,17 @@ export function DiffViewerContent(props: {
       jumpToFileIndex(row.fileIndex)
       return
     }
+    if (treeCursor() !== undefined) setTreeCursor(treeRows().indexOf(row))
     setExpandedFileNodes((expanded) => toggleFileTreeDirectory(fileTree(), expanded, row.id))
+  }
+
+  const moveTreeCursor = (offset: number) => {
+    setTreeCursor(Math.max(0, Math.min(treeRows().length - 1, treeCursor()! + offset)))
+  }
+
+  const setDirectoryOpen = (open: boolean) => {
+    const row = treeRows()[treeCursor()!]
+    if (row.kind === "directory" && expandedFileNodes().has(row.id) !== open) clickFileTreeRow(row)
   }
 
   const toggleFileReviewed = (fileIndex: number | undefined) => {
@@ -587,6 +607,15 @@ export function DiffViewerContent(props: {
   }
 
   const commands: KeymapCommand[] = [
+    {
+      bind: "t",
+      title: "Focus file tree",
+      enabled: () => showFileTree() && !props.loading && !props.error && treeRows().length > 0,
+      run() {
+        const file = selectedFileIndex() ?? currentPatchFileIndex()
+        setTreeCursor(Math.max(0, treeRows().findIndex((row) => row.fileIndex === file)))
+      },
+    },
     {
       id: "diff.close",
       title: "Close diff viewer",
@@ -855,6 +884,18 @@ export function DiffViewerContent(props: {
   props.context.keymap.layer(() => ({
     commands,
   }))
+  props.context.keymap.layer(() => ({
+    enabled: () => treeCursor() !== undefined,
+    priority: 1,
+    commands: [
+      { bind: "up", run: () => moveTreeCursor(-1) },
+      { bind: "down", run: () => moveTreeCursor(1) },
+      { bind: "left", run: () => setDirectoryOpen(false) },
+      { bind: "right", run: () => setDirectoryOpen(true) },
+      { bind: "return", run: () => clickFileTreeRow(treeRows()[treeCursor()!]) },
+      { bind: "escape", run: focusPatches },
+    ],
+  }))
 
   return (
     <box width="100%" height="100%" backgroundColor={surface()}>
@@ -934,6 +975,8 @@ export function DiffViewerContent(props: {
             <box flexDirection="row" flexGrow={1} minHeight={0}>
               <Show when={showFileTree()}>
                 <DiffViewerFileTree
+                  rows={treeRows()}
+                  cursor={treeCursor()}
                   files={files()}
                   loading={props.loading ?? false}
                   error={props.error}
@@ -948,7 +991,12 @@ export function DiffViewerContent(props: {
                   source={DIFF_SOURCES[mode()].label}
                   sourceDetail={props.sourceDetail}
                   onSwitchSource={openSwitchDiffDialog}
-                  footer={<HelpShortcut />}
+                  footer={
+                    <box flexDirection="row" gap={2}>
+                      <HelpShortcut />
+                      <text fg={theme.text.muted}>{treeCursor() === undefined ? "t tree" : "↵ open  esc back"}</text>
+                    </box>
+                  }
                 />
               </Show>
 
