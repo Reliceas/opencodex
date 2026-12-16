@@ -15,6 +15,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
 - durable artifacts written through temporary-file renames: final report, per-attempt cost/token metrics, outputs and event traces
 - terminal-control-safe markdown and HTML rendering for run metadata, commands and errors
+- quality-gate diagnostics read the tail of verbose logs, where compiler and test failures usually appear
 - a small API and CLI that can be embedded in other tools
 
 This package is a fork experiment and is not an official OpenCode feature.

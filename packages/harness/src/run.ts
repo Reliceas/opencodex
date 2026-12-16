@@ -14,6 +14,7 @@ const EXECUTION_CLEANUP_GRACE_MS = 15_000
 const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 const COST_COMPARISON_EPSILON = 1e-9
 const BUDGET_WATCH_INTERVAL_MS = 500
+const GATE_OUTPUT_BYTES = 64_000
 
 class WorkflowInterruptedError extends Error {}
 
@@ -818,7 +819,16 @@ export async function executeGate(
       await new Promise((resolve) => setTimeout(resolve, 100))
       info = (await opencode.shell.get({ id: shellID, location })).data
     }
-    const output = await opencode.shell.output({ id: shellID, location, limit: 64_000 })
+    const first = await opencode.shell.output({ id: shellID, location, limit: GATE_OUTPUT_BYTES })
+    const output =
+      first.data.size > GATE_OUTPUT_BYTES
+        ? await opencode.shell.output({
+            id: shellID,
+            location,
+            cursor: first.data.size - GATE_OUTPUT_BYTES,
+            limit: GATE_OUTPUT_BYTES,
+          })
+        : first
     await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
     return {
       command: gate.command,

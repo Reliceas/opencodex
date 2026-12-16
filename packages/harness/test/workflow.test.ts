@@ -282,7 +282,7 @@ describe("quality gates", () => {
   })
 
   test("keeps failure diagnostics at the end of verbose output", async () => {
-    const output = `${"verbose output\n".repeat(1_500)}final compiler error`
+    const output = `${"verbose output\n".repeat(5_000)}final compiler error`
     const result = await executeGate(shellClient(1, { output }), { command: "check" }, process.cwd())
 
     expect(result.stdout).toContain("clipped")
@@ -307,11 +307,15 @@ function shellClient(exit: number, options?: { status?: string; output?: string 
     shell: {
       create: () => Promise.resolve({ location, data }),
       get: () => Promise.resolve({ location, data }),
-      output: () =>
-        Promise.resolve({
+      output: (input?: { readonly cursor?: number; readonly limit?: number }) => {
+        const bytes = Buffer.from(options?.output ?? "", "utf8")
+        const cursor = input?.cursor ?? 0
+        const end = Math.min(bytes.length, cursor + (input?.limit ?? 65_536))
+        return Promise.resolve({
           location,
-          data: { output: options?.output ?? "", cursor: 0, size: 0, truncated: false },
-        }),
+          data: { output: bytes.subarray(cursor, end).toString("utf8"), cursor: end, size: bytes.length, truncated: false },
+        })
+      },
       remove: () => Promise.resolve(),
     },
   }
