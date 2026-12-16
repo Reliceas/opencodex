@@ -142,9 +142,7 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
                       return reviewed() ? theme.text.muted : theme.text.base
                     }
                     const background = () => {
-                      if (props.cursor === index()) return theme.background.action.secondary.focused
-                      // Elevated context maps this to a quiet neutral surface step, not the loud accent.
-                      if (hovered()) return theme.background.raised.high
+                      if (props.cursor === index() || hovered()) return theme.background.raised.high
                       return theme.background.raised.base
                     }
                     const marker = () => {
