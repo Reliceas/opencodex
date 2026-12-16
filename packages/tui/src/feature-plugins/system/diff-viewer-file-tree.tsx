@@ -16,6 +16,8 @@ export type DiffViewerFileTreeProps = {
   readonly loading: boolean
   readonly error: unknown
   readonly layout?: "tree" | "list"
+  readonly rows?: readonly FileTreeRow[]
+  readonly cursor?: number
   readonly selectedFileIndex?: number
   readonly reviewedFileNames?: ReadonlySet<string>
   readonly expandedNodes?: ReadonlySet<number>
@@ -36,7 +38,7 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
   const rows = createMemo(() =>
     list()
       ? flattenFileTree(tree()).filter((row) => row.fileIndex !== undefined)
-      : flattenFileTree(tree(), props.expandedNodes),
+      : (props.rows ?? flattenFileTree(tree(), props.expandedNodes)),
   )
   // Quieter than muted text: markers are affordances, not content.
   const faint = createMemo(() => tint(theme.text.muted, theme.background.raised.base, 0.45))
@@ -47,7 +49,8 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
   let scroll: ScrollBoxRenderable | undefined
 
   createEffect(() => {
-    const index = rows().findIndex((row) => row.fileIndex !== undefined && row.fileIndex === props.selectedFileIndex)
+    const index =
+      props.cursor ?? rows().findIndex((row) => row.fileIndex !== undefined && row.fileIndex === props.selectedFileIndex)
     if (index === -1) return
     const top = index * (list() ? 3 : 1)
     const height = list() ? 2 : 1
@@ -126,7 +129,7 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
             <Match when={props.files.length > 0}>
               <box flexShrink={0} gap={list() ? 1 : 0}>
                 <For each={rows()}>
-                  {(row) => {
+                  {(row, index) => {
                     const [hovered, setHovered] = createSignal(false)
                     const selected = () => row.fileIndex !== undefined && props.selectedFileIndex === row.fileIndex
                     const reviewed = () => {
@@ -139,6 +142,7 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
                       return reviewed() ? theme.text.muted : theme.text.base
                     }
                     const background = () => {
+                      if (props.cursor === index()) return theme.background.action.secondary.focused
                       // Elevated context maps this to a quiet neutral surface step, not the loud accent.
                       if (hovered()) return theme.background.raised.high
                       return theme.background.raised.base

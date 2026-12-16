@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { runInNewContext } from "node:vm"
 import { renderArtifactHtml, renderArtifactMarkdown, scanRunArtifacts } from "../src/summary"
 
 test("scans harness artifacts newest first and ignores invalid runs", async () => {
@@ -173,6 +174,92 @@ test("escapes untrusted workflow content in html dashboards", async () => {
   }
 })
 
+
+test("filters runs and their stages by workflow and run status together", () => {
+  const page = dashboard()
+  expect(page.count.textContent).toBe("3 of 3 runs")
+  page.workflow.value = "build"
+  page.workflow.onchange()
+  expect(page.count.textContent).toBe("2 of 3 runs")
+  page.outcome.value = "failed"
+  page.outcome.onchange()
+  expect(page.count.textContent).toBe("1 of 3 runs")
+  expect(page.rows.map((row) => row.hidden)).toEqual([true, false, true, true, false, true])
+})
+
+test("shows an empty state when no run matches", () => {
+  const page = dashboard()
+  page.workflow.value = "review"
+  page.outcome.value = "passed"
+  page.outcome.onchange()
+  expect(page.count.textContent).toBe("0 of 3 runs")
+  expect(page.rows.every((row) => row.hidden)).toBe(true)
+  expect(page.empty.hidden).toBe(false)
+  expect(page.html).toContain("No runs match")
+})
+
+test("reset clears both filters and restores all rows", () => {
+  const page = dashboard()
+  page.workflow.value = "review"
+  page.outcome.value = "passed"
+  page.workflow.onchange()
+  expect(page.count.textContent).toBe("0 of 3 runs")
+  page.reset.onclick()
+  expect([page.workflow.value, page.outcome.value]).toEqual(["", ""])
+  expect(page.count.textContent).toBe("3 of 3 runs")
+  expect(page.rows.every((row) => !row.hidden)).toBe(true)
+  expect(page.empty.hidden).toBe(true)
+})
+
+test("dashboard filters are self-contained and list each workflow once", () => {
+  const html = mixedRuns()
+  expect(html).not.toMatch(/https?:\/\//i)
+  expect(html.match(/<option value="build">/g)).toHaveLength(1)
+  expect(html).toContain('<option value="review">')
+  expect(html).toContain('<option value="passed">')
+  expect(html).toContain('<option value="failed">')
+})
+
+function mixedRuns() {
+  const run = {
+    workflow: "build",
+    task: "validate",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    attempts: 1,
+    stages: [{ id: "check", status: "passed", attempts: 1 }],
+    runDirectory: ".",
+  } as const
+  return renderArtifactHtml({
+    directory: ".",
+    invalid: [],
+    runs: [
+      { ...run, id: "a", status: "passed" },
+      { ...run, id: "b", status: "failed" },
+      { ...run, id: "c", workflow: "review", status: "failed" },
+    ],
+  })
+}
+
+function dashboard() {
+  const html = mixedRuns()
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+  if (!script) throw new Error("Missing inline dashboard script")
+  // Bun has no browser DOM. Drive the emitted script with the rendered controls and rows.
+  const controls = Object.fromEntries(
+    Array.from(html.matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g), (match) => {
+      const body = match[0].startsWith("<tbody") ? html.slice(match.index).split("</tbody>")[0] : ""
+      const rows = Array.from(body.matchAll(/<tr data-workflow="([^"]+)" data-status="([^"]+)"/g), (row) => ({
+        dataset: { workflow: row[1], status: row[2] },
+        hidden: false,
+      }))
+      const element = { value: "", textContent: "", hidden: match[0].includes("hidden"), rows, onchange() {}, onclick() {} }
+      return [match[1], element] as const
+    }),
+  )
+  runInNewContext(script, { document: { getElementById: (id: string) => controls[id] } })
+  const { workflow, outcome, count, empty, reset, runs, stages } = controls
+  return { workflow, outcome, count, empty, reset, html, rows: [...runs.rows, ...stages.rows] }
+}
 
 test("accepts a single run directory as well as an artifact root", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-single-test-"))

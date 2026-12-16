@@ -190,6 +190,8 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
 
 `run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for eval dashboards.
 
+`run.md` lists stages, quality gates and usage. When a gate fails, a dedicated Failed gates section records the attempt scope, required/optional label, exit code or timeout, and a sanitized, bounded tail of the captured error and output, so a failed run can be debugged from the report alone.
+
 Summarize a directory of runs locally, as JSON for automation, or as a self-contained HTML dashboard:
 
 ```bash
@@ -198,7 +200,7 @@ opencode harness report .opencode-harness --format json
 opencode harness report .opencode-harness --format html --output harness-dashboard.html
 ```
 
-The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories.
+The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control.
 
 Compare a baseline run with a candidate run locally, as JSON for automation, or as a self-contained HTML comparison dashboard:
 

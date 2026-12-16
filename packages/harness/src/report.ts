@@ -59,11 +59,34 @@ export function renderReportMarkdown(report: RunReport): string {
       `| Scope | Command | Status | Exit |`,
       `| --- | --- | --- | --- |`,
       ...gates.map(
-        (gate) => `| ${gate.scope} | ${cell(gate.command)} | ${gate.status} | ${gate.exitCode?.toString() ?? ""} |`,
+        (gate) =>
+          `| ${gateText(gate.scope)} | ${gateText(gate.command)} | ${gate.status} | ${gate.exitCode?.toString() ?? ""} |`,
       ),
     )
   }
+  const failed = gates.filter((gate) => gate.status !== "passed")
+  if (failed.length > 0) lines.push("", "## Failed gates")
+  for (const gate of failed) {
+    const outcome = gate.status === "timed-out" ? `timed out after ${gate.durationMs}ms` : gate.status
+    const exit = gate.status === "failed" && gate.exitCode !== undefined ? `, exit ${gate.exitCode}` : ""
+    lines.push(
+      "",
+      `### ${gateText(gate.scope)}: ${gateText(gate.command)}`,
+      "",
+      `${gate.optional ? "optional" : "required"}, ${outcome}${exit}`,
+    )
+    for (const key of ["error", "stdout", "stderr"] as const) {
+      const text = plainText(gate[key] ?? "").trimEnd()
+      if (!text) continue
+      const tail = text.slice(-2000).split("\n").slice(-40).join("\n")
+      lines.push("", `${key}${tail.length < text.length ? " (tail)" : ""}:`, "", `    ${tail.replaceAll("\n", "\n    ")}`)
+    }
+  }
   return `${lines.filter((line) => line !== undefined).join("\n")}\n`
+}
+
+function gateText(value: string) {
+  return plainText(value).replace(/[\\`*_\[\]<>|~]/g, "\\$&").replaceAll("\n", " ")
 }
 
 function cell(value: string) {

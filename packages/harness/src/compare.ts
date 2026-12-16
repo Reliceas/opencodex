@@ -72,10 +72,6 @@ export function compareRunSummaries(baseline: RunSummary, candidate: RunSummary)
   const changes: string[] = []
   const notes: string[] = []
 
-  collectMetric("Run duration", metrics.durationMs, regressions, improvements, duration)
-  collectMetric("Run attempts", metrics.attempts, regressions, improvements, integer)
-  collectMetric("Run cost", metrics.cost, regressions, improvements, cost)
-  collectMetric("Run tokens", metrics.tokens, regressions, improvements, integer)
   collectStatus("Run", baseline.status, candidate.status, regressions, improvements, changes)
 
   for (const stage of stages) {
@@ -88,6 +84,14 @@ export function compareRunSummaries(baseline: RunSummary, candidate: RunSummary)
     if (stage.direction === "changed") {
       changes.push(`Stage ${stage.id}: ${stage.baselineStatus ?? "missing"} → ${stage.candidateStatus ?? "missing"}`)
     }
+  }
+
+  collectMetric("Run duration", metrics.durationMs, regressions, improvements, duration)
+  collectMetric("Run attempts", metrics.attempts, regressions, improvements, integer)
+  collectMetric("Run cost", metrics.cost, regressions, improvements, cost)
+  collectMetric("Run tokens", metrics.tokens, regressions, improvements, integer)
+
+  for (const stage of stages) {
     collectMetric(`Stage ${stage.id} attempts`, stage.attempts, regressions, improvements, integer)
     collectMetric(`Stage ${stage.id} cost`, stage.cost, regressions, improvements, cost)
     collectMetric(`Stage ${stage.id} tokens`, stage.tokens, regressions, improvements, integer)
@@ -100,9 +104,9 @@ export function compareRunSummaries(baseline: RunSummary, candidate: RunSummary)
     baseline,
     candidate,
     direction: overallDirection(regressions, improvements, changes),
+    regressions,
     metrics,
     stages,
-    regressions,
     improvements,
     changes,
     notes,
@@ -116,6 +120,9 @@ export function renderComparisonMarkdown(comparison: RunComparison): string {
     `- Baseline: \`${plainText(comparison.baseline.id)}\` (${comparison.baseline.status}) from \`${plainText(comparison.baseline.runDirectory)}\``,
     `- Candidate: \`${plainText(comparison.candidate.id)}\` (${comparison.candidate.status}) from \`${plainText(comparison.candidate.runDirectory)}\``,
     `- Result: **${comparison.direction}**`,
+    ``,
+    listSection("Regressions", comparison.regressions),
+    `## Metrics`,
     ``,
     `| Metric | Baseline | Candidate | Delta | Direction |`,
     `| --- | ---: | ---: | ---: | --- |`,
@@ -133,7 +140,6 @@ export function renderComparisonMarkdown(comparison: RunComparison): string {
         `| ${markdownCell(stage.id)} | ${stage.baselineStatus ?? "—"} | ${stage.candidateStatus ?? "—"} | ${delta(stage.attempts, integer)} | ${delta(stage.cost, cost)} | ${delta(stage.tokens, integer)} | ${stage.direction} |`,
     ),
     ``,
-    listSection("Regressions", comparison.regressions),
     listSection("Improvements", comparison.improvements),
     listSection("Changes", comparison.changes),
     listSection("Notes", comparison.notes),
@@ -199,6 +205,7 @@ ul { line-height: 1.7; }
 <div class="card">Candidate<strong>${escapeHtml(comparison.candidate.status)}</strong><code>${escapeHtml(comparison.candidate.id)}</code></div>
 <div class="card">Result<strong><span class="status ${comparison.direction}">${escapeHtml(comparison.direction)}</span></strong></div>
 </section>
+${htmlList("Regressions", comparison.regressions)}
 <h2>Metrics</h2>
 <table>
 <thead><tr><th>Metric</th><th>Baseline</th><th>Candidate</th><th>Delta</th><th>Direction</th></tr></thead>
@@ -209,7 +216,6 @@ ul { line-height: 1.7; }
 <thead><tr><th>Stage</th><th>Baseline</th><th>Candidate</th><th>Attempts Δ</th><th>Cost Δ</th><th>Tokens Δ</th><th>Direction</th></tr></thead>
 <tbody>${stageRows.join("\n")}</tbody>
 </table>
-${htmlList("Regressions", comparison.regressions)}
 ${htmlList("Improvements", comparison.improvements)}
 ${htmlList("Changes", comparison.changes)}
 ${htmlList("Notes", comparison.notes)}
