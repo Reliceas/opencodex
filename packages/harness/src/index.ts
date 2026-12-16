@@ -13,3 +13,5 @@ export {
   scanRunArtifacts,
 } from "./summary"
 export type { ArtifactScan, RunStageSummary, RunSummary } from "./summary"
+export { compareRunArtifacts, compareRunSummaries, renderRunComparison } from "./compare"
+export type { ComparisonMetric, RunComparison, StageComparison } from "./compare"
