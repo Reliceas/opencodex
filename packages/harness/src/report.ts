@@ -1,14 +1,15 @@
 import type { RunReport } from "./run"
+import { plainText } from "./text"
 
 export function renderReportMarkdown(report: RunReport): string {
   const lines = [
     `# OpenCodex Harness run`,
     ``,
-    `- Workflow: ${report.workflow}`,
+    `- Workflow: ${plainText(report.workflow)}`,
     `- Status: ${report.status}`,
-    report.error ? `- Error: ${report.error.replaceAll("\n", " ")}` : undefined,
-    `- Task: ${report.task}`,
-    `- Directory: ${report.directory}`,
+    report.error ? `- Error: ${plainText(report.error).replaceAll("\n", " ")}` : undefined,
+    `- Task: ${plainText(report.task)}`,
+    `- Directory: ${plainText(report.directory)}`,
     `- Started: ${report.startedAt}`,
     report.completedAt ? `- Completed: ${report.completedAt}` : undefined,
     report.cost !== undefined || report.tokens
@@ -66,7 +67,7 @@ export function renderReportMarkdown(report: RunReport): string {
 }
 
 function cell(value: string) {
-  return value.replaceAll("|", "\\|").replaceAll("\n", " ")
+  return plainText(value).replaceAll("|", "\\|").replaceAll("\n", " ")
 }
 
 function cost(value: number | undefined) {

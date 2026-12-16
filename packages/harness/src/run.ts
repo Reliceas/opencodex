@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { OpenCodeClient, TokenUsageInfo } from "@opencode/client"
 import { loadWorkflow, renderTemplate } from "./workflow"
@@ -14,6 +14,7 @@ const EXECUTION_CLEANUP_GRACE_MS = 15_000
 const EXECUTION_CLEANUP_INCOMPLETE = "Execution cleanup did not finish after stage timeout"
 const COST_COMPARISON_EPSILON = 1e-9
 const BUDGET_WATCH_INTERVAL_MS = 500
+const GATE_OUTPUT_BYTES = 64_000
 
 class WorkflowInterruptedError extends Error {}
 
@@ -108,7 +109,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     `${stamp}-${randomUUID().slice(0, 8)}`,
   )
   await mkdir(path.join(runDirectory, "stages"), { recursive: true })
-  await writeFile(path.join(runDirectory, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`)
+  await writeArtifact(path.join(runDirectory, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`)
 
   const startedAt = new Date().toISOString()
   const stages: StageResult[] = []
@@ -508,8 +509,8 @@ async function runStageAttempt(
 
     await collectSessionOutcome(opencode, session.id, result)
     result.completedAt = new Date().toISOString()
-    await writeFile(outputFile, result.output)
-    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeArtifact(outputFile, result.output)
+    await writeArtifact(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
 
     const validationError = validateStageOutput(stage, result.output)
     if (validationError) {
@@ -528,8 +529,8 @@ async function runStageAttempt(
     result.error = errorMessage(error)
     if (result.sessionID) await collectSessionOutcome(opencode, result.sessionID, result).catch(() => undefined)
     result.completedAt = new Date().toISOString()
-    await writeFile(outputFile, result.output)
-    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeArtifact(outputFile, result.output)
+    await writeArtifact(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
     return result
   }
 }
@@ -867,7 +868,23 @@ export async function executeGate(
       await new Promise((resolve) => setTimeout(resolve, 100))
       info = (await opencode.shell.get({ id: shellID, location })).data
     }
-    const output = await opencode.shell.output({ id: shellID, location, limit: 64_000 })
+    let output = ""
+    let outputError: string | undefined
+    try {
+      const first = await opencode.shell.output({ id: shellID, location, limit: GATE_OUTPUT_BYTES })
+      const tail =
+        first.data.size > GATE_OUTPUT_BYTES
+          ? await opencode.shell.output({
+              id: shellID,
+              location,
+              cursor: first.data.size - GATE_OUTPUT_BYTES,
+              limit: GATE_OUTPUT_BYTES,
+            })
+          : first
+      output = tail.data.output
+    } catch (error) {
+      outputError = `Failed to read gate output: ${errorMessage(error)}`
+    }
     await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
     return {
       command: gate.command,
@@ -876,9 +893,10 @@ export async function executeGate(
         info.status === "timeout" ? "timed-out" : info.status === "exited" && info.exit === 0 ? "passed" : "failed",
       optional,
       exitCode: info.exit,
-      stdout: clip(output.data.output),
+      stdout: clip(output),
       stderr: "",
       durationMs: Date.now() - started,
+      error: outputError,
     }
   } catch (error) {
     if (shellID) await opencode.shell.remove({ id: shellID, location }).catch(() => undefined)
@@ -1004,9 +1022,20 @@ function recordRunUsage(report: { stages: ReadonlyArray<StageResult>; cost?: num
   report.tokens = totalTokens(report.stages)
 }
 
+export async function writeArtifact(file: string, content: string) {
+  const temporary = path.join(path.dirname(file), `.tmp-${randomUUID()}`)
+  await writeFile(temporary, content)
+  try {
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 async function writeReport(runDirectory: string, report: RunReport) {
-  await writeFile(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
-  await writeFile(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
+  await writeArtifact(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
+  await writeArtifact(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
 }
 
 function clip(value: string, max = 20_000) {

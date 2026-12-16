@@ -1,9 +1,23 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readdir, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { runWorkflow } from "../src/run"
+import { runWorkflow, writeArtifact } from "../src/run"
 import type { HarnessClient } from "../src/run"
+
+test("writes artifacts whose target names are near filesystem filename limits", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-artifact-write-test-"))
+  try {
+    const file = path.join(root, "x".repeat(230))
+
+    await writeArtifact(file, "artifact")
+
+    expect(await Bun.file(file).text()).toBe("artifact")
+    expect((await readdir(root)).filter((entry) => entry.startsWith(".tmp-"))).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("aborting interrupts the active stage", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-abort-test-"))

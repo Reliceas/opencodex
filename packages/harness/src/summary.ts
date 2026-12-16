@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import type { TokenUsageInfo } from "@opencode/client"
+import { plainText } from "./text"
 
 export type RunStageSummary = {
   readonly id: string
@@ -359,22 +360,17 @@ function duration(value: number | undefined) {
   return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1_000)}s`
 }
 
-const ANSI_ESCAPE_PATTERN =
-  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_].*?(?:\u001b\\)|[@-Z\\-_])/gu
-
 function markdownCell(value: string) {
-  return value
-    .replace(ANSI_ESCAPE_PATTERN, "")
+  return plainText(value)
     .replaceAll("|", "\\|")
     .replaceAll("\r\n", " ")
     .replaceAll("\r", " ")
     .replaceAll("\n", " ")
     .replaceAll("\t", " ")
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "")
 }
 
 function escapeHtml(value: string) {
-  return value
+  return plainText(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")

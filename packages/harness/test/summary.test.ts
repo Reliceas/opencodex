@@ -124,7 +124,7 @@ test("escapes untrusted workflow content in html dashboards", async () => {
     await writeRun(root, "run", {
       id: "run",
       workflow: "demo",
-      task: 'add <script>alert("x")</script>',
+      task: 'add \u001b]8;;https://evil.example\u0007<script>alert("x")</script>\u001b]8;;\u0007',
       status: "failed",
       startedAt: "2026-01-01T00:00:00.000Z",
       cost: 0.01,
@@ -135,7 +135,9 @@ test("escapes untrusted workflow content in html dashboards", async () => {
     const html = renderArtifactHtml(await scanRunArtifacts(root))
 
     expect(html).not.toContain('<script>alert("x")</script>')
-    expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;")
+    expect(html).not.toContain("evil.example")
+    expect(html).not.toContain("\u001b")
+    expect(html).toContain("add &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;")
     expect(html).toContain("OpenCodex Harness dashboard")
     expect(html).toContain("0%")
   } finally {
