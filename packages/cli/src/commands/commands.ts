@@ -398,6 +398,30 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("compare", {
+          description: "Compare two harness run artifacts",
+          params: {
+            baseline: Argument.String("baseline").pipe(
+              Argument.withDescription("Baseline run directory or artifact root"),
+            ),
+            candidate: Argument.String("candidate").pipe(
+              Argument.withDescription("Candidate run directory or artifact root"),
+            ),
+            format: Flag.Literals("format", ["markdown", "json", "html"]).pipe(
+              Flag.withDescription("Comparison output format"),
+              Flag.withDefault("markdown"),
+            ),
+            output: Flag.String("output").pipe(
+              Flag.withAlias("o"),
+              Flag.withDescription("Write the comparison to a file instead of stdout"),
+              Flag.optional,
+            ),
+            failOnRegression: Flag.Boolean("fail-on-regression").pipe(
+              Flag.withDescription("Exit nonzero when the candidate has regressions"),
+              Flag.withDefault(false),
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("stats", {

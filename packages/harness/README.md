@@ -17,6 +17,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - durable artifacts written through temporary-file renames: final report, per-attempt cost/token metrics, outputs and event traces
 - terminal-control-safe markdown and HTML rendering for run metadata, commands and errors
 - quality-gate diagnostics read the tail of verbose logs, where compiler and test failures usually appear
+- regression comparisons between baseline and candidate run artifacts, including status, duration, attempts, cost, tokens and per-stage outcomes
 - a small API and CLI that can be embedded in other tools
 
 This package is a fork experiment and is not an official OpenCode feature.
@@ -199,6 +200,17 @@ opencode harness report .opencode-harness --format html --output harness-dashboa
 
 The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories.
 
+Compare a baseline run with a candidate run locally, as JSON for automation, or as a self-contained HTML comparison dashboard:
+
+```bash
+opencode harness compare .opencode-harness/baseline-run .opencode-harness/candidate-run
+opencode harness compare baseline-artifacts candidate-artifacts --format json
+opencode harness compare baseline-artifacts candidate-artifacts --format html --output harness-comparison.html
+opencode harness compare baseline-artifacts candidate-artifacts --fail-on-regression
+```
+
+Each side can be one run directory or an artifact root; artifact roots compare their newest valid run and the output says which run was selected. Lower attempts, cost and tokens count as improvements, while increases count as regressions. Duration changes count only when they are material (at least 500ms and 10%), so small wall-clock scheduling noise does not become a false regression. Status regressions such as `passed → failed` are always reported before metric changes. `--fail-on-regression` makes the CLI usable as a simple eval gate in CI or local model/prompt experiments.
+
 ## API
 
 ```ts
@@ -226,6 +238,6 @@ This is an MVP, not a finished product:
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
 2. Streaming-native budget cancellation, plus richer cost attribution for background model work.
-3. Eval suites and richer regression comparisons for models, prompts and policies.
+3. Eval suites for models, prompts and policies.
 4. Optional human-in-the-loop approval gates.
 5. YAML editor completion and migration tooling.

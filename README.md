@@ -33,7 +33,7 @@ Signature dusk-violet theme (`packages/tui/src/theme/assets/opencodex.json`), da
 
 ### 🤖 Autonomous coding harness
 
-`packages/harness` adds repeatable multi-stage coding workflows on top of OpenCodex sessions: declarative JSON/YAML `plan → implement → review` runs, per-role permission presets, quality gates, self-healing repair attempts with failure feedback, output validation contracts, review-driven repair loops, cost/token budgets with live interruption, stage and workflow execution timeouts, cost/token metrics, artifact dashboards and durable evidence (`workflow.json`, `run.json`, `run.md`, stage outputs and event traces).
+`packages/harness` adds repeatable multi-stage coding workflows on top of OpenCodex sessions: declarative JSON/YAML `plan → implement → review` runs, per-role permission presets, quality gates, self-healing repair attempts with failure feedback, output validation contracts, review-driven repair loops, cost/token budgets with live interruption, stage and workflow execution timeouts, cost/token metrics, artifact dashboards, regression comparisons and durable evidence (`workflow.json`, `run.json`, `run.md`, stage outputs and event traces).
 
 ```bash
 bun run --cwd packages/harness demo:self-healing   # deterministic repair artifact demo, no provider keys needed
@@ -41,6 +41,7 @@ bun run --cwd packages/harness demo:review-loop    # deterministic review-loop a
 bun run --cwd packages/harness demo:dashboard      # scripted demo plus a self-contained HTML report
 opencode harness validate packages/harness/examples/autonomous-feature.json
 opencode harness report .opencode-harness --format html --output harness-dashboard.html
+opencode harness compare baseline-run candidate-run --format html --output harness-comparison.html
 opencode harness run packages/harness/examples/autonomous-feature.json \
   --task "add a small utility and tests" \
   --directory /path/to/project
