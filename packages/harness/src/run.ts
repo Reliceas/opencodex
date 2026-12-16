@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { OpenCodeClient, TokenUsageInfo } from "@opencode/client"
 import { loadWorkflow, renderTemplate } from "./workflow"
@@ -108,7 +108,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     `${stamp}-${randomUUID().slice(0, 8)}`,
   )
   await mkdir(path.join(runDirectory, "stages"), { recursive: true })
-  await writeFile(path.join(runDirectory, "workflow.json"), await readFile(options.workflow, "utf8"))
+  await writeArtifact(path.join(runDirectory, "workflow.json"), await readFile(options.workflow, "utf8"))
 
   const startedAt = new Date().toISOString()
   const stages: StageResult[] = []
@@ -506,8 +506,8 @@ async function runStageAttempt(
 
     await collectSessionOutcome(opencode, session.id, result)
     result.completedAt = new Date().toISOString()
-    await writeFile(outputFile, result.output)
-    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeArtifact(outputFile, result.output)
+    await writeArtifact(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
 
     for (const gate of stage.gates ?? []) {
       if (signal?.aborted) throw interruptedError(signal)
@@ -520,8 +520,8 @@ async function runStageAttempt(
     result.error = errorMessage(error)
     if (result.sessionID) await collectSessionOutcome(opencode, result.sessionID, result).catch(() => undefined)
     result.completedAt = new Date().toISOString()
-    await writeFile(outputFile, result.output)
-    await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+    await writeArtifact(outputFile, result.output)
+    await writeArtifact(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
     return result
   }
 }
@@ -955,9 +955,20 @@ function recordRunUsage(report: { stages: ReadonlyArray<StageResult>; cost?: num
   report.tokens = totalTokens(report.stages)
 }
 
+async function writeArtifact(file: string, content: string) {
+  const temporary = `${file}.${randomUUID()}.tmp`
+  await writeFile(temporary, content)
+  try {
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 async function writeReport(runDirectory: string, report: RunReport) {
-  await writeFile(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
-  await writeFile(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
+  await writeArtifact(path.join(runDirectory, "run.json"), `${JSON.stringify(report, null, 2)}\n`)
+  await writeArtifact(path.join(runDirectory, "run.md"), renderReportMarkdown(report))
 }
 
 function clip(value: string, max = 20_000) {

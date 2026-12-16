@@ -234,7 +234,7 @@ describe("run reports", () => {
       ],
       gates: [
         {
-          command: "bun test",
+          command: "bun \u001b[31mtest\u001b[0m",
           cwd: "project",
           status: "passed",
           optional: false,
