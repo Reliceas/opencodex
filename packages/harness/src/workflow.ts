@@ -1,4 +1,7 @@
 import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml"
+import type { Document } from "yaml"
 
 export type PermissionPreset = "read-only" | "workspace-write" | "unrestricted"
 
@@ -78,7 +81,62 @@ export class WorkflowError extends Error {
 }
 
 export async function loadWorkflow(file: string): Promise<Workflow> {
-  return parseWorkflow(JSON.parse(await readFile(file, "utf8")) as unknown)
+  const source = await readFile(file, "utf8")
+  const extension = path.extname(file).toLowerCase()
+  const parsed = extension === ".yaml" || extension === ".yml" ? parseYamlWorkflow(source) : JSON.parse(source)
+  return parseWorkflow(parsed as unknown)
+}
+
+function parseYamlWorkflow(source: string): unknown {
+  const document = parseDocument(source, { uniqueKeys: yamlKeysEqual })
+  const error = document.errors[0]
+  if (error) throw error
+  normalizeYamlKeys(document.contents, document)
+  return document.toJS()
+}
+
+function yamlKeysEqual(a: unknown, b: unknown) {
+  if (!isScalar(a) || !isScalar(b)) return a === b
+  if (typeof a.value === "symbol" || typeof b.value === "symbol") return false
+  return yamlScalarKeyText(a) === yamlScalarKeyText(b)
+}
+
+function yamlScalarKeyText(scalar: Scalar) {
+  return typeof scalar.value === "string" ? scalar.value : (scalar.source ?? String(scalar.value))
+}
+
+function normalizeYamlKeys(node: unknown, document: Document) {
+  if (isMap(node)) {
+    const keys = new Set<string>()
+    for (const pair of node.items) {
+      const key = yamlKeyText(pair.key, document)
+      if (key !== undefined) {
+        if (keys.has(key)) throw new WorkflowError(`Duplicate YAML mapping key after string conversion: ${key}`)
+        keys.add(key)
+        const replacement = new Scalar(key)
+        if (isScalar(pair.key) && pair.key.anchor) replacement.anchor = pair.key.anchor
+        pair.key = replacement
+      }
+      normalizeYamlKeys(pair.value, document)
+    }
+    return
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) normalizeYamlKeys(item, document)
+  }
+}
+
+function yamlKeyText(key: unknown, document: Document) {
+  const scalar = isScalar(key) ? key : isAlias(key) ? resolveAliasScalar(key, document) : undefined
+  if (scalar && typeof scalar.value === "symbol") return undefined
+  if (scalar) return yamlScalarKeyText(scalar)
+  throw new WorkflowError("YAML mapping keys must be scalars or aliases to scalars")
+}
+
+function resolveAliasScalar(key: unknown, document: Document) {
+  if (!isAlias(key)) return undefined
+  const resolved = key.resolve(document)
+  return isScalar(resolved) ? resolved : undefined
 }
 
 export function parseWorkflow(input: unknown): Workflow {

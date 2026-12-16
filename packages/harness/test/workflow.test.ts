@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseModelReference } from "../src/model"
 import { renderReportMarkdown } from "../src/report"
@@ -17,6 +20,234 @@ describe("workflow", () => {
     expect(workflow.stages.find((stage) => stage.id === "implement")?.attempts).toBe(2)
     expect(workflow.stages.find((stage) => stage.id === "implement")?.budget).toEqual({ cost: 0.5, tokens: 100_000 })
     expect(workflow.stages.find((stage) => stage.id === "review")?.review).toEqual({ target: "implement", maxRepairs: 1 })
+  })
+
+  test("loads YAML workflow definitions", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `version: 1
+name: yaml-demo
+budget:
+  cost: 0.25
+agents:
+  builder:
+    permissions: workspace-write
+stages:
+  - id: implement
+    agent: builder
+    attempts: 2
+    budget:
+      tokens: 1000
+    prompt: |
+      Implement {{task}}
+      Keep tests passing.
+gates:
+  - command: bun test
+    optional: true
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(workflow.name).toBe("yaml-demo")
+      expect(workflow.budget?.cost).toBe(0.25)
+      expect(workflow.budget?.tokens).toBeUndefined()
+      expect(workflow.agents.builder.permissions).toBe("workspace-write")
+      expect(workflow.stages[0]?.attempts).toBe(2)
+      expect(workflow.stages[0]?.budget?.cost).toBeUndefined()
+      expect(workflow.stages[0]?.budget?.tokens).toBe(1000)
+      expect(workflow.stages[0]?.prompt).toBe("Implement {{task}}\nKeep tests passing.\n")
+      expect(workflow.gates[0]?.optional).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("preserves numeric-looking YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-key-demo
+agents:
+  01: {}
+stages:
+  - id: implement
+    agent: "01"
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents)).toEqual(["01"])
+      expect(workflow.stages[0]?.agent).toBe("01")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("preserves distinct numeric-looking YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-distinct-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-distinct-key-demo
+agents:
+  01: {}
+  1: {}
+stages:
+  - id: implement
+    agent: "01"
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents).sort()).toEqual(["01", "1"])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("preserves YAML aliases used as agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-alias-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-alias-demo
+description: &builder builder
+agents:
+  ? *builder
+  : {}
+stages:
+  - id: implement
+    agent: builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents)).toEqual(["builder"])
+      expect(workflow.stages[0]?.agent).toBe("builder")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("preserves anchors on normalized YAML agent keys", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-anchor-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-anchor-demo
+agents:
+  ? &builder builder
+  : {}
+stages:
+  - id: implement
+    agent: *builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(Object.keys(workflow.agents)).toEqual(["builder"])
+      expect(workflow.stages[0]?.agent).toBe("builder")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("supports repeated YAML merge directives", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-merge-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `%YAML 1.1
+---
+name: yaml-merge-demo
+agents:
+  base-model: &base-model
+    model:
+      providerID: openai
+      id: gpt
+  base-permissions: &base-permissions
+    permissions: read-only
+  builder:
+    <<: *base-model
+    <<: *base-permissions
+stages:
+  - id: implement
+    agent: builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      const workflow = await loadWorkflow(file)
+
+      expect(workflow.agents.builder.model).toEqual({ providerID: "openai", id: "gpt", variant: undefined })
+      expect(workflow.agents.builder.permissions).toBe("read-only")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects collection YAML keys instead of overwriting agents", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-collection-key-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-collection-key-demo
+agents:
+  ? [builder]
+  : {}
+stages:
+  - id: implement
+    agent: builder
+    prompt: Implement {{task}}
+`,
+      )
+
+      await expect(loadWorkflow(file)).rejects.toThrow("YAML mapping keys must be scalars or aliases to scalars")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects YAML keys made duplicate by numeric coercion", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-yaml-duplicate-test-"))
+    try {
+      const file = path.join(root, "workflow.yaml")
+      await Bun.write(
+        file,
+        `name: yaml-duplicate-demo
+agents:
+  1: {}
+  "1": {}
+stages:
+  - id: implement
+    agent: "1"
+    prompt: Implement {{task}}
+`,
+      )
+
+      await expect(loadWorkflow(file)).rejects.toThrow("Map keys must be unique")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test("renders task and stage variables", () => {

@@ -357,13 +357,13 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         Spec.make("validate", {
           description: "Validate a harness workflow",
           params: {
-            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON file")),
+            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON or YAML file")),
           },
         }),
         Spec.make("run", {
           description: "Run a harness workflow",
           params: {
-            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON file")),
+            workflow: Argument.String("workflow").pipe(Argument.withDescription("Workflow JSON or YAML file")),
             task: Flag.String("task").pipe(Flag.withDescription("Task for the workflow to complete")),
             directory: Flag.String("directory").pipe(
               Flag.withDescription("Project directory to work in (default: current directory)"),

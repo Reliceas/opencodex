@@ -13,14 +13,14 @@ const command = args[0]
 try {
   if (command === "validate") {
     const file = args[1]
-    if (!file) throw new Error("Usage: opencode-harness validate <workflow.json>")
+    if (!file) throw new Error("Usage: opencode-harness validate <workflow-file>")
     const workflow = await loadWorkflow(path.resolve(file))
     console.log(`valid: ${workflow.name} (${workflow.stages.length} stages)`)
   } else if (command === "run") {
     const file = args[1]
     if (!file)
       throw new Error(
-        "Usage: opencode-harness run <workflow.json> --task <task> [--directory <dir>] [--artifacts <dir>]",
+        "Usage: opencode-harness run <workflow-file> --task <task> [--directory <dir>] [--artifacts <dir>]",
       )
     const options = parseRunOptions(args.slice(2))
     const report = await runWorkflow({
@@ -47,8 +47,8 @@ try {
     console.log(`opencode-harness
 
 Usage:
-  opencode-harness validate <workflow.json>
-  opencode-harness run <workflow.json> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
+  opencode-harness validate <workflow-file>
+  opencode-harness run <workflow-file> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
   opencode-harness report [artifacts-dir] [--format markdown|json|html] [--output file]
 
 Example:

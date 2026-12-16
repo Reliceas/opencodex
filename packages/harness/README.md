@@ -24,7 +24,7 @@ Most agent demos stop at one prompt and an informal transcript. The harness trea
 
 ```mermaid
 flowchart LR
-  Workflow[JSON workflow] --> Runner[Harness runner]
+  Workflow[JSON/YAML workflow] --> Runner[Harness runner]
   Runner --> Plan[Plan session\nread-only]
   Runner --> Build[Build session\nworkspace-write]
   Runner --> Review[Review session\nread-only]
@@ -65,7 +65,7 @@ The review-loop demo scripts a `changes-requested` verdict, then shows implement
 
 ## Workflow contract
 
-Workflows are JSON documents validated by [`workflow.schema.json`](./workflow.schema.json) and by `opencode-harness validate`.
+Workflows are JSON or YAML documents validated by [`workflow.schema.json`](./workflow.schema.json) and by `opencode-harness validate`. Files ending in `.yaml` or `.yml` are parsed as YAML; other files keep the existing JSON parsing behavior.
 
 ```json
 {
@@ -151,7 +151,7 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
 
 ```text
 .opencode-harness/<run-id>/
-  workflow.json            # exact workflow copy for reproducibility
+  workflow.json            # normalized JSON workflow copy for reproducibility
   run.json                 # machine-readable status, timings, sessions, prompts and gate results
   run.md                   # human-readable run summary
   stages/
@@ -196,7 +196,6 @@ console.log(report.status)
 This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
-- workflow definitions are JSON, not YAML
 - live budget interruption is best-effort polling, not provider-enforced streaming cancellation
 - human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
@@ -207,4 +206,4 @@ This is an MVP, not a finished product:
 2. Streaming-native budget cancellation, plus richer cost attribution for background model work.
 3. Eval suites and richer regression comparisons for models, prompts and policies.
 4. Optional human-in-the-loop approval gates.
-5. YAML workflows with editor completion and migration tooling.
+5. YAML editor completion and migration tooling.
