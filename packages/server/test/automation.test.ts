@@ -5,6 +5,7 @@ import { OpenCode } from "@opencode/client"
 import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { eventually } from "../../core/test/lib/eventually"
 import { ServerFetch } from "../src/fetch"
 import { ServerProcess } from "../src/process"
 import { startServer } from "./fixture/server"
@@ -232,9 +233,9 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
     const server = yield* startServer(dir)
     const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
 
-    yield* Effect.promise(async () => {
-      const session = await api.session.create({ location: { directory: dir } })
-      const created = await api.experimental.automation.create({
+    const session = yield* Effect.promise(() => api.session.create({ location: { directory: dir } }))
+    const created = yield* Effect.promise(() =>
+      api.experimental.automation.create({
         sessionID: session.id,
         name: "models",
         trigger: { type: "at", at: "in 30 millis" },
@@ -242,22 +243,20 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
           type: "code",
           code: 'const models = await tools.opencode.models({}); console.log("models=" + models.total); return { state: { total: models.total } }',
         },
-      })
-      expect(created.status).toBe("active")
+      }),
+    )
+    expect(created.status).toBe("active")
 
-      const deadline = Date.now() + 5_000
-      let current = created
-      while (current.status === "active" && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        current = await api.experimental.automation.get({ automationID: created.id })
-      }
-      expect(current).toMatchObject({
-        status: "done",
-        runCount: 1,
-        lastOutcome: "fired",
-        lastOutput: expect.stringContaining("models="),
-        state: { total: expect.any(Number) },
-      })
+    const current = yield* eventually(
+      Effect.promise(() => api.experimental.automation.get({ automationID: created.id })),
+      (automation) => automation.status !== "active",
+    )
+    expect(current).toMatchObject({
+      status: "done",
+      runCount: 1,
+      lastOutcome: "fired",
+      lastOutput: expect.stringContaining("models="),
+      state: { total: expect.any(Number) },
     })
   }).pipe(Effect.scoped),
 )
@@ -319,16 +318,14 @@ it.live("starts one child for a due automation when two servers share a database
       headers: { authorization: `Basic ${btoa("opencode:secret")}` },
     })
 
-    yield* Effect.promise(async () => {
-      const deadline = Date.now() + 5_000
-      let current = await api.experimental.automation.get({ automationID: createdID })
-      while (current.status === "active" && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        current = await api.experimental.automation.get({ automationID: createdID })
-      }
-      const started = (await api.session.list({})).data.filter((session) => session.title === "single leader")
-      expect(current).toMatchObject({ status: "done", runCount: 1 })
-      expect(started).toHaveLength(1)
-    })
+    const current = yield* eventually(
+      Effect.promise(() => api.experimental.automation.get({ automationID: createdID })),
+      (automation) => automation.status !== "active",
+    )
+    const started = yield* Effect.promise(() =>
+      api.session.list({}).then((sessions) => sessions.data.filter((session) => session.title === "single leader")),
+    )
+    expect(current).toMatchObject({ status: "done", runCount: 1 })
+    expect(started).toHaveLength(1)
   }).pipe(Effect.scoped),
 )
