@@ -213,7 +213,7 @@ opencode harness report .opencode-harness --format json
 opencode harness report .opencode-harness --format html --output harness-dashboard.html
 ```
 
-The report includes pass rate, attempts, durations, cost/token totals, per-run rows, stage outcomes and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control.
+The report includes pass rate, attempts, durations, cost/token totals, per-workflow reliability summaries, per-run rows, stage outcomes and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control.
 
 Artifact directories are durable evidence, but local experiment sweeps can accumulate them quickly. Clean old valid runs while retaining the newest evidence:
 
