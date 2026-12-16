@@ -362,22 +362,24 @@ test("interrupting a workflow gate records the gate in the report", async () => 
 test("runs stages in order and writes durable artifacts", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-test-"))
   try {
-    const workflowFile = path.join(root, "workflow.json")
+    const workflowFile = path.join(root, "workflow.yaml")
     await Bun.write(
       workflowFile,
-      JSON.stringify({
-        name: "scripted-demo",
-        agents: { planner: {}, builder: {} },
-        stages: [
-          { id: "plan", agent: "planner", prompt: "Plan {{task}}" },
-          {
-            id: "implement",
-            agent: "builder",
-            prompt: "Implement using {{stage.plan.output}}",
-            gates: [{ command: "exit 0", timeout: 5_000 }],
-          },
-        ],
-      }),
+      `name: scripted-demo
+agents:
+  planner: {}
+  builder: {}
+stages:
+  - id: plan
+    agent: planner
+    prompt: Plan {{task}}
+  - id: implement
+    agent: builder
+    prompt: Implement using {{stage.plan.output}}
+    gates:
+      - command: exit 0
+        timeout: 5000
+`,
     )
 
     const prompts: string[] = []
@@ -508,7 +510,9 @@ test("runs stages in order and writes durable artifacts", async () => {
       ["permission-1", "reject"],
       ["permission-2", "reject"],
     ])
-    expect(await Bun.file(path.join(report.runDirectory, "workflow.json")).exists()).toBe(true)
+    const artifactWorkflow = JSON.parse(await Bun.file(path.join(report.runDirectory, "workflow.json")).text())
+    expect(artifactWorkflow.name).toBe("scripted-demo")
+    expect(artifactWorkflow.stages[0].prompt).toBe("Plan {{task}}")
     expect(await Bun.file(path.join(report.runDirectory, "run.json")).exists()).toBe(true)
     expect(await Bun.file(path.join(report.runDirectory, "run.md")).text()).toContain("scripted-demo")
     expect(await Bun.file(path.join(report.runDirectory, "stages", "plan.md")).text()).toBe("scripted plan output")
