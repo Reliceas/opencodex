@@ -421,6 +421,9 @@ async function runStageAttempt(
   }
 
   const trace: Array<{ type: string; created?: number }> = []
+  let executionTerminal = false
+  let interrupting: Promise<boolean> | undefined
+  let interruptActiveExecution: () => Promise<boolean> = () => Promise.resolve(false)
 
   try {
     const renderedPrompt = renderTemplate(stage.prompt, variables)
@@ -444,8 +447,18 @@ async function runStageAttempt(
       },
     })
     result.sessionID = session.id
+    interruptActiveExecution = () => {
+      interrupting ??= opencode.sessions.interrupt({ sessionID: session.id, resume: false }).then(
+        () => true,
+        () => {
+          interrupting = undefined
+          return false
+        },
+      )
+      return interrupting
+    }
     if (signal?.aborted) {
-      await opencode.sessions.interrupt({ sessionID: session.id, resume: false }).catch(() => undefined)
+      await interruptActiveExecution()
       throw interruptedError(signal)
     }
 
@@ -476,9 +489,18 @@ async function runStageAttempt(
             .catch(() => undefined)
           continue
         }
-        if (event.type === "session.execution.succeeded") return
-        if (event.type === "session.execution.failed") throw new Error(event.data.error.message)
-        if (event.type === "session.execution.interrupted") throw new Error(`Stage interrupted: ${event.data.reason}`)
+        if (event.type === "session.execution.succeeded") {
+          executionTerminal = true
+          return
+        }
+        if (event.type === "session.execution.failed") {
+          executionTerminal = true
+          throw new Error(event.data.error.message)
+        }
+        if (event.type === "session.execution.interrupted") {
+          executionTerminal = true
+          throw new Error(`Stage interrupted: ${event.data.reason}`)
+        }
       }
     })().finally(() => {
       executionSettled = true
@@ -491,14 +513,10 @@ async function runStageAttempt(
       await opencode.sessions.prompt({ sessionID: session.id, text: prompt })
       // A poll already in flight can finish after terminal publication; it must not interrupt later work in the session.
       const stopBudgetWatch = watchUsageBudgets(opencode, session.id, budgetWatch, () =>
-        executionSettled
-          ? Promise.resolve(false)
-          : opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
+        executionSettled ? Promise.resolve(false) : interruptActiveExecution(),
       )
       try {
-        await waitForCompletion(completed, stage.timeout, signal, () =>
-          opencode.sessions.interrupt({ sessionID: session.id, resume: false }),
-        )
+        await waitForCompletion(completed, stage.timeout, signal, interruptActiveExecution)
       } finally {
         stopBudgetWatch()
       }
@@ -518,6 +536,11 @@ async function runStageAttempt(
       return result
     }
 
+    if (stage.review && parseReviewVerdict(result.output) === undefined) {
+      result.error = "Review verdict missing or ambiguous; expected exactly one OPENCODEX_REVIEW line"
+      return result
+    }
+
     for (const gate of stage.gates ?? []) {
       if (signal?.aborted) throw interruptedError(signal)
       const gateResult = await executeGate(opencode, gate, directory, signal)
@@ -527,6 +550,7 @@ async function runStageAttempt(
     return result
   } catch (error) {
     result.error = errorMessage(error)
+    if (result.sessionID && !executionTerminal) await interruptActiveExecution().catch(() => undefined)
     if (result.sessionID) await collectSessionOutcome(opencode, result.sessionID, result).catch(() => undefined)
     result.completedAt = new Date().toISOString()
     await writeArtifact(outputFile, result.output)
@@ -557,7 +581,7 @@ function watchUsageBudgets(
   opencode: HarnessClient,
   sessionID: string,
   budgetWatch: UsageBudgetWatch,
-  interrupt: () => Promise<unknown>,
+  interrupt: () => Promise<boolean>,
 ) {
   if (!budgetWatch.workflow.budget && !budgetWatch.stage.budget) return () => undefined
   const controller = new AbortController()
@@ -575,7 +599,7 @@ async function usageBudgetExceeded(
   opencode: HarnessClient,
   sessionID: string,
   budgetWatch: UsageBudgetWatch,
-  interrupt: () => Promise<unknown>,
+  interrupt: () => Promise<boolean>,
 ) {
   const current = await opencode.sessions.get({ sessionID })
   const errors = [
@@ -593,10 +617,7 @@ async function usageBudgetExceeded(
     ),
   ].filter((error): error is string => error !== undefined)
   if (errors.length === 0) return false
-  return interrupt().then(
-    () => true,
-    () => false,
-  )
+  return interrupt()
 }
 
 function sleep(ms: number, signal: AbortSignal) {

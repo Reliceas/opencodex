@@ -63,7 +63,7 @@ export async function scanRunArtifacts(input?: string): Promise<ArtifactScan> {
     )
   )
     .filter((run): run is RunSummary => run !== undefined)
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+    .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt))
   return { directory, runs, invalid: invalid.sort() }
 }
 
