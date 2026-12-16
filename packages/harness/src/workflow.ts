@@ -71,6 +71,8 @@ export type Stage = {
   readonly review?: ReviewSpec
   /** Final assistant output contract validated before stage gates run. */
   readonly validate?: OutputValidation
+  /** Leave permission requests for a connected human client instead of auto-rejecting them. */
+  readonly humanApproval?: boolean
   readonly gates?: ReadonlyArray<Gate>
 }
 
@@ -166,6 +168,7 @@ export function parseWorkflow(input: unknown): Workflow {
   )
   const stagesValue = array(root.stages, "workflow.stages")
   if (stagesValue.length === 0) throw new WorkflowError("workflow.stages must contain at least one stage")
+  const timeout = root.timeout === undefined ? undefined : positiveInteger(root.timeout, "workflow.timeout")
 
   const stages = stagesValue.map((stage, index) => parseStage(stage, `workflow.stages[${index}]`))
   const ids = new Set<string>()
@@ -173,6 +176,9 @@ export function parseWorkflow(input: unknown): Workflow {
     if (ids.has(stage.id)) throw new WorkflowError(`Duplicate stage id: ${stage.id}`)
     ids.add(stage.id)
     if (!(stage.agent in agents)) throw new WorkflowError(`Stage ${stage.id} references unknown agent: ${stage.agent}`)
+    if (stage.humanApproval && stage.timeout === undefined && timeout === undefined) {
+      throw new WorkflowError(`Stage ${stage.id} uses humanApproval without a stage or workflow timeout`)
+    }
     if (stage.review && stage.validate?.json) {
       throw new WorkflowError(`Stage ${stage.id} cannot require JSON output and use the review verdict contract`)
     }
@@ -195,7 +201,7 @@ export function parseWorkflow(input: unknown): Workflow {
     agents,
     stages,
     budget: parseBudget(root.budget, "workflow.budget"),
-    timeout: root.timeout === undefined ? undefined : positiveInteger(root.timeout, "workflow.timeout"),
+    timeout,
     gates: parseGates(root.gates, "workflow.gates"),
   }
 }
@@ -255,7 +261,7 @@ function parseStage(input: unknown, path: string): Stage {
   const value = object(input, path)
   assertKeys(
     value,
-    ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "validate", "gates"],
+    ["id", "title", "agent", "prompt", "timeout", "attempts", "budget", "review", "validate", "humanApproval", "gates"],
     path,
   )
   const id = requiredString(value.id, `${path}.id`)
@@ -272,6 +278,7 @@ function parseStage(input: unknown, path: string): Stage {
     budget: parseBudget(value.budget, `${path}.budget`),
     review: parseReview(value.review, `${path}.review`),
     validate: parseOutputValidation(value.validate, `${path}.validate`),
+    humanApproval: optionalBoolean(value.humanApproval, `${path}.humanApproval`),
     gates: parseGates(value.gates, `${path}.gates`),
   }
 }

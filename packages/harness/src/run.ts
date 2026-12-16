@@ -479,14 +479,16 @@ async function runStageAttempt(
         if (typeof data !== "object" || data === null || !("sessionID" in data) || data.sessionID !== session.id)
           continue
         if (event.type === "permission.asked") {
-          void opencode.permission
-            .reply({
-              sessionID: event.data.sessionID,
-              requestID: event.data.id,
-              decision: "reject",
-              message: PERMISSION_REJECTED_FEEDBACK,
-            })
-            .catch(() => undefined)
+          if (!stage.humanApproval) {
+            void opencode.permission
+              .reply({
+                sessionID: event.data.sessionID,
+                requestID: event.data.id,
+                decision: "reject",
+                message: PERMISSION_REJECTED_FEEDBACK,
+              })
+              .catch(() => undefined)
+          }
           continue
         }
         if (event.type === "session.execution.succeeded") {

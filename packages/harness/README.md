@@ -11,6 +11,7 @@ OpenCode already provides model access, tools, agents, permissions and session e
 - per-attempt and whole-workflow execution timeouts with session interruption
 - self-healing retries: failed required gates, execution errors or invalid assistant output can trigger repair attempts with the previous failure context
 - declarative output validation for JSON, regex and required-string contracts before stage gates run
+- optional human-in-the-loop tool approval through connected OpenCodex clients such as the TUI or Telegram
 - structured review verdicts that can send implementation back through review-driven repair loops
 - cost and token budgets that stop runaway retry loops and later stages once usage crosses configured limits
 - cancellation propagation: interrupting the CLI interrupts the active session and gate
@@ -164,7 +165,19 @@ While a stage is running, the harness polls the session's accumulated usage and 
 | `workspace-write` | read-only tools plus `edit` and unrestricted `shell`     |
 | `unrestricted`    | allows every action on every resource                    |
 
-`workspace-write` is autonomous but not sandboxed: shell access can still modify the machine. Use custom permission rules for stricter workflows. Because harness runs are non-interactive, `ask` permission requests are automatically rejected with feedback to the agent.
+`workspace-write` is autonomous but not sandboxed: shell access can still modify the machine. Use custom permission rules for stricter workflows. Because harness runs are autonomous by default, `ask` permission requests are automatically rejected with feedback to the agent. A stage can opt into supervised execution with `humanApproval: true`; the harness then leaves permission requests unanswered so a connected OpenCodex client can decide them. The TUI shows the normal prompt, and the Telegram plugin exposes Once/Always/Reject buttons when configured.
+
+```json
+{
+  "id": "implement",
+  "agent": "builder",
+  "prompt": "Implement this task: {{task}}",
+  "humanApproval": true,
+  "timeout": 600000
+}
+```
+
+Use human approval with custom permission rules that set sensitive actions to `ask`; the preset `workspace-write` already allows shell commands without asking. A human-approved stage must have a stage timeout or a workflow timeout, so an unattended standalone run cannot wait forever without writing its final report. Human approval is a pause point, not a separate UI: run through the integrated `opencode harness run` command while the session is visible in a TUI or Telegram client. In a standalone embedded run with no connected client, the request waits until that timeout. Timeouts, budgets, artifacts and repair loops still apply.
 
 Quality gates are trusted workflow-author commands executed through the OpenCode shell service; agent permission presets do not constrain them.
 
@@ -233,7 +246,7 @@ This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
 - live budget interruption is best-effort polling, not provider-enforced streaming cancellation
-- human approval gates are not implemented yet (`ask` requests are rejected)
+- dedicated workflow-level approval gates are not implemented yet; human supervision currently applies to tool permission requests
 - model-dependent end-to-end execution requires configured provider credentials
 
 ## Roadmap
@@ -241,5 +254,5 @@ This is an MVP, not a finished product:
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
 2. Streaming-native budget cancellation, plus richer cost attribution for background model work.
 3. Eval suites for models, prompts and policies.
-4. Optional human-in-the-loop approval gates.
+4. Dedicated workflow-level human approval gates.
 5. YAML editor completion and migration tooling.

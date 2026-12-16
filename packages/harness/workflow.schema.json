@@ -89,6 +89,10 @@
           "budget": { "$ref": "#/$defs/budget" },
           "review": { "$ref": "#/$defs/review" },
           "validate": { "$ref": "#/$defs/outputValidation" },
+          "humanApproval": {
+            "type": "boolean",
+            "description": "Leave permission requests for a connected human client instead of auto-rejecting them; requires a stage or workflow timeout"
+          },
           "gates": {
             "type": "array",
             "items": { "$ref": "#/$defs/gate" }
@@ -109,6 +113,28 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "anyOf": [
+        { "required": ["timeout"] },
+        {
+          "properties": {
+            "stages": {
+              "items": {
+                "if": {
+                  "required": ["humanApproval"],
+                  "properties": {
+                    "humanApproval": { "const": true }
+                  }
+                },
+                "then": { "required": ["timeout"] }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
   "$defs": {
     "budget": {
       "type": "object",
