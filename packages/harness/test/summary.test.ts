@@ -98,6 +98,8 @@ test("renders aggregate markdown and escapes table content", async () => {
     expect(markdown).toContain("100 tokens")
     expect(markdown).toContain("add validation \\| keep it safe with windows lines")
     expect(markdown).toContain("2.5s")
+    expect(markdown).toContain("## Workflow reliability")
+    expect(markdown).toContain("| demo | 1 | 1 | 0 | 100% | 1 | $0.0100 | 100 |")
     expect(markdown).toContain("## Stage outcomes")
     expect(markdown).toContain("| demo | implement | passed | 1 | $0.0100 | 100 | run |")
   } finally {
@@ -209,6 +211,15 @@ test("reset clears both filters and restores all rows", () => {
   expect(page.count.textContent).toBe("3 of 3 runs")
   expect(page.rows.every((row) => !row.hidden)).toBe(true)
   expect(page.empty.hidden).toBe(true)
+})
+
+test("dashboard summarizes reliability by workflow", () => {
+  const html = mixedRuns()
+
+  expect(html).toContain("<h2>Workflow reliability</h2>")
+  expect(html).toMatch(/<td>build<\/td>\s*<td>2<\/td>\s*<td>1<\/td>\s*<td>1<\/td>/)
+  expect(html).toContain('style="width: 50%"')
+  expect(html).toMatch(/<td>review<\/td>\s*<td>1<\/td>\s*<td>0<\/td>\s*<td>1<\/td>/)
 })
 
 test("dashboard filters are self-contained and list each workflow once", () => {

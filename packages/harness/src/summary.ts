@@ -91,6 +91,15 @@ export function renderArtifactMarkdown(scan: ArtifactScan): string {
         `| ${run.startedAt} | ${markdownCell(run.workflow)} | ${run.status} | ${markdownCell(run.task)} | ${run.stages.length} | ${run.attempts} | ${duration(run.durationMs)} | ${cost(run.cost)} | ${tokenCount(run.tokens)} |`,
     ),
     ``,
+    `## Workflow reliability`,
+    ``,
+    `| Workflow | Runs | Passed | Failed | Pass rate | Attempts | Cost | Tokens |`,
+    `| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |`,
+    ...workflowSummaries(scan).map(
+      (summary) =>
+        `| ${markdownCell(summary.workflow)} | ${summary.runs} | ${summary.passed} | ${summary.failed} | ${percent(summary.passed, summary.runs)} | ${summary.attempts} | ${cost(summary.cost)} | ${tokenCount(summary.tokens)} |`,
+    ),
+    ``,
     `## Stage outcomes`,
     ``,
     `| Workflow | Stage | Status | Attempts | Cost | Tokens | Run |`,
@@ -142,6 +151,19 @@ export function renderArtifactHtml(scan: ArtifactScan): string {
 </tr>`,
     ),
   )
+  const workflowRows = workflowSummaries(scan).map((summary) => {
+    const rate = Math.round((summary.passed / summary.runs) * 100)
+    return `<tr>
+<td>${escapeHtml(summary.workflow)}</td>
+<td>${summary.runs}</td>
+<td>${summary.passed}</td>
+<td>${summary.failed}</td>
+<td><div class="meter" aria-hidden="true"><span style="width: ${rate}%"></span></div>${rate}%</td>
+<td>${summary.attempts}</td>
+<td>${cost(summary.cost)}</td>
+<td>${tokenCount(summary.tokens)}</td>
+</tr>`
+  })
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -164,6 +186,8 @@ table { width: 100%; border-collapse: collapse; margin: 12px 0 32px; font-size: 
 th, td { border-bottom: 1px solid #30363d; padding: 9px 8px; text-align: left; vertical-align: top; }
 th { color: #9da7b3; font-weight: 600; }
 code { color: #a5d6ff; }
+.meter { display: inline-block; width: 72px; height: 8px; margin-right: 8px; overflow: hidden; vertical-align: middle; background: #30363d; border-radius: 999px; }
+.meter span { display: block; height: 100%; background: #3fb950; border-radius: inherit; }
 .status { border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 700; }
 .passed { color: #3fb950; background: rgb(63 185 80 / 12%); }
 .failed { color: #f85149; background: rgb(248 81 73 / 12%); }
@@ -185,7 +209,12 @@ code { color: #a5d6ff; }
 ${
   scan.runs.length === 0
     ? `<p class="empty">No valid harness runs found.</p>`
-    : `<h2>Runs</h2>
+    : `<h2>Workflow reliability</h2>
+<table>
+<thead><tr><th>Workflow</th><th>Runs</th><th>Passed</th><th>Failed</th><th>Pass rate</th><th>Attempts</th><th>Cost</th><th>Tokens</th></tr></thead>
+<tbody>${workflowRows.join("\n")}</tbody>
+</table>
+<h2>Runs</h2>
 <div class="filters">
 <label>Workflow <select id="workflow">
 <option value="">All workflows</option>
@@ -310,6 +339,29 @@ function parseRunSummary(input: unknown, runDirectory: string): RunSummary | und
     tokens: tokensValue(input.tokens),
     runDirectory,
   }
+}
+
+function workflowSummaries(scan: ArtifactScan) {
+  const grouped = new Map<string, RunSummary[]>()
+  for (const run of scan.runs) {
+    const runs = grouped.get(run.workflow) ?? []
+    runs.push(run)
+    grouped.set(run.workflow, runs)
+  }
+  return [...grouped.entries()]
+    .map(([workflow, runs]) => {
+      const passed = runs.filter((run) => run.status === "passed").length
+      return {
+        workflow,
+        runs: runs.length,
+        passed,
+        failed: runs.length - passed,
+        attempts: runs.reduce((sum, run) => sum + run.attempts, 0),
+        cost: sumNumbers(runs.map((run) => run.cost)),
+        tokens: sumTokens(runs.map((run) => run.tokens)),
+      }
+    })
+    .sort((left, right) => left.workflow.localeCompare(right.workflow))
 }
 
 function scanTotals(scan: ArtifactScan) {
