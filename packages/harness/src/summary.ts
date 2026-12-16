@@ -244,6 +244,7 @@ function parseRunSummary(input: unknown, runDirectory: string): RunSummary | und
   })
   if (stages.length !== stagesInput.length) return undefined
   const started = Date.parse(startedAt)
+  if (!Number.isFinite(started)) return undefined
   const completedAt = stringValue(input.completedAt)
   const completed = completedAt === undefined ? Number.NaN : Date.parse(completedAt)
   return {
