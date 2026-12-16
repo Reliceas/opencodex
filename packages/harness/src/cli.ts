@@ -79,7 +79,7 @@ function parseRunOptions(args: ReadonlyArray<string>) {
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index]
     const value = args[index + 1]
-    if (value === undefined) throw new Error(`Missing value for ${key}`)
+    if (value === undefined || value.startsWith("-")) throw new Error(`Missing value for ${key}`)
     if (key === "--task") values.task = value
     else if (key === "--directory") values.directory = value
     else if (key === "--artifacts") values.artifacts = value
@@ -149,7 +149,7 @@ function parseReportOptions(args: ReadonlyArray<string>) {
     const key = args[index]
     if (key === "--format" || key === "--output") {
       const value = args[index + 1]
-      if (value === undefined) throw new Error(`Missing value for ${key}`)
+      if (value === undefined || value.startsWith("-")) throw new Error(`Missing value for ${key}`)
       if (key === "--output") values.output = value
       else if (value === "markdown" || value === "json" || value === "html") values.format = value
       else throw new Error(`Unknown report format: ${value}`)
