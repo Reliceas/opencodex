@@ -147,7 +147,7 @@ console.log(`markdown report: ${path.join(report.runDirectory, "run.md")}`)
 console.log(`machine report: ${path.join(report.runDirectory, "run.json")}`)
 
 if (process.argv.includes("--dashboard")) {
-  const scan = await scanRunArtifacts(report.runDirectory)
+  const scan = await scanRunArtifacts(path.join(root, "artifacts"))
   const dashboard = path.join(root, "harness-dashboard.html")
   await Bun.write(dashboard, renderArtifactHtml(scan))
   console.log(`html dashboard: ${dashboard}`)
