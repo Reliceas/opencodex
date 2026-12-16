@@ -29,6 +29,9 @@ export async function cleanRunArtifacts(options: ArtifactCleanupOptions = {}): P
   const olderThanMs =
     options.olderThanMs === undefined ? undefined : nonNegativeNumber(options.olderThanMs, "olderThanMs")
   const scan = await scanRunArtifacts(options.directory)
+  if (scan.runs.some((run) => run.runDirectory === scan.directory)) {
+    throw new Error(`Cleanup expects a harness artifact root, not a single run directory: ${scan.directory}`)
+  }
   const now = options.now ?? Date.now()
   const cutoff = olderThanMs === undefined ? undefined : now - olderThanMs
   const candidates: RunSummary[] = []

@@ -52,6 +52,21 @@ test("uses completion age without deleting newer runs outside the retention coun
   }
 })
 
+test("refuses to clean a single run directory as an artifact root", async () => {
+  const root = await artifactRoot()
+  try {
+    await writeRun(root, "run", "2026-01-01T00:00:00.000Z")
+    const runDirectory = path.join(root, "run")
+    await writeFile(path.join(runDirectory, "unrelated.txt"), "keep me")
+
+    await expect(cleanRunArtifacts({ directory: runDirectory, keep: 0 })).rejects.toThrow("artifact root")
+    expect(await exists(runDirectory)).toBe(true)
+    expect(await exists(path.join(runDirectory, "unrelated.txt"))).toBe(true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("dry run reports candidates without deleting them and keeps incomplete reports", async () => {
   const root = await artifactRoot()
   try {
