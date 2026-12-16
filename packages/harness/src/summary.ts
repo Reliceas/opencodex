@@ -159,7 +159,7 @@ export function renderArtifactHtml(scan: ArtifactScan): string {
 <td>${summary.runs}</td>
 <td>${summary.passed}</td>
 <td>${summary.failed}</td>
-<td><div class="meter" aria-hidden="true"><span style="width: ${rate}%; background: ${color}"></span></div>${rate}%</td>
+<td><div class="meter" aria-hidden="true"><span style="width: ${rate}%; background: ${color}"></span></div><span style="color: ${color}">${rate}%</span></td>
 <td>${summary.attempts}</td>
 <td>${cost(summary.cost)}</td>
 <td>${tokenCount(summary.tokens)}</td>

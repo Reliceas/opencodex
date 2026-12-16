@@ -219,7 +219,8 @@ test("dashboard summarizes reliability by workflow", () => {
   expect(html).toContain("<h2>Workflow reliability</h2>")
   expect(html).toMatch(/<td>build<\/td>\s*<td>2<\/td>\s*<td>1<\/td>\s*<td>1<\/td>/)
   expect(html).toContain('style="width: 50%; background: #d29922"')
-  expect(html).toContain('style="width: 0%; background: #f85149"')
+  expect(html).toContain('style="color: #d29922">50%')
+  expect(html).toContain('style="color: #f85149">0%')
   expect(html).toMatch(/<td>review<\/td>\s*<td>1<\/td>\s*<td>0<\/td>\s*<td>1<\/td>/)
 })
 
