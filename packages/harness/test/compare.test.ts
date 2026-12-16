@@ -7,6 +7,7 @@ import {
   compareRunSummaries,
   renderComparisonHtml,
   renderComparisonMarkdown,
+  renderRunComparison,
 } from "../src/compare"
 import type { RunStageSummary, RunSummary } from "../src/summary"
 
@@ -37,6 +38,38 @@ test("compares run status, metrics and stage outcomes", () => {
   expect(comparison.regressions).toContain("Run: passed → failed")
   expect(comparison.regressions).toContain("Stage review: passed → failed")
   expect(comparison.improvements).toHaveLength(0)
+})
+
+test("reports a failed run before increased duration and cost in every format", () => {
+  const comparison = compareRunSummaries(
+    run({ id: "baseline", status: "passed", durationMs: 1_000, cost: 0.01 }),
+    run({ id: "candidate", status: "failed", durationMs: 2_000, cost: 0.02 }),
+  )
+
+  expectRegressions(comparison, ["Run: passed → failed", "Run duration: 1.0s → 2.0s", "Run cost: $0.0100 → $0.0200"])
+})
+
+test("reports a failed stage before run metrics and earlier stage metrics in every format", () => {
+  const comparison = compareRunSummaries(
+    run({
+      id: "baseline",
+      stages: [stage("implement", "passed", 1, 0.01, 100), stage("review", "passed", 1, 0.01, 100)],
+    }),
+    run({
+      id: "candidate",
+      status: "failed",
+      stages: [stage("implement", "passed", 2, 0.01, 200), stage("review", "failed", 1, 0.02, 100)],
+    }),
+  )
+
+  expectRegressions(comparison, [
+    "Run: passed → failed",
+    "Stage review: passed → failed",
+    "Run attempts: 2 → 3",
+    "Stage implement attempts: 1 → 2",
+    "Stage implement tokens: 100 → 200",
+    "Stage review cost: $0.0100 → $0.0200",
+  ])
 })
 
 test("reports mixed outcomes when quality improves but usage regresses", () => {
@@ -215,6 +248,17 @@ test("rejects another option as a missing compare output value", async () => {
   expect(await child.exited).toBe(1)
   expect(await new Response(child.stderr).text()).toContain("Missing value for --output")
 })
+
+function expectRegressions(comparison: ReturnType<typeof compareRunSummaries>, expected: string[]) {
+  expect(comparison.regressions).toEqual(expected)
+  expect(JSON.parse(renderRunComparison(comparison, "json")).regressions).toEqual(expected)
+  const markdown = renderRunComparison(comparison, "markdown")
+  const html = renderRunComparison(comparison, "html")
+  expect(markdown).toContain(`## Regressions\n\n- ${expected.join("\n- ")}\n\n`)
+  expect(markdown.indexOf("## Regressions")).toBeLessThan(markdown.indexOf("| Metric |"))
+  expect(html).toContain(`<h2>Regressions</h2><ul><li>${expected.join("</li><li>")}</li></ul>`)
+  expect(html.indexOf("<h2>Regressions")).toBeLessThan(html.indexOf("<h2>Metrics"))
+}
 
 async function writeRun(root: string, directory: string, report: RunSummary) {
   const runDirectory = path.join(root, directory)
