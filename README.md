@@ -21,9 +21,11 @@ What it does:
 | --------------------------------- | --------------------------------------------------- |
 | Approve tool/permission prompts   | Inline buttons: ✅ Once / 🔁 Always / ❌ Reject     |
 | Get notified when a turn finishes | Auto message `Turn finished: <session title>`       |
-| Send the next prompt              | Just type text — it goes to the most recent session |
-| Switch the target session         | `/use <sessionID>`                                  |
-| List sessions                     | `/status`                                           |
+| Send the next prompt              | Just type text — it goes to the selected session (default: most recent) |
+| Switch the target session         | `/use N` from `/status`, or `/use <sessionID>`      |
+| List sessions                     | `/status` — numbered roots, 🎯 marks the current target |
+
+An explicit `/use` choice is sticky: permission prompts and turn-finished notifications never retarget your next message. When a different session finishes, the notification hints to check `/status`.
 
 Implementation: `packages/plugins/telegram` (public plugin API, ~300 lines, zero upstream patches needed) wired into the internal plugin set at `packages/core/src/plugin/telegram.ts`.
 
