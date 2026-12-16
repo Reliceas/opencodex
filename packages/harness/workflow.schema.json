@@ -88,6 +88,7 @@
           },
           "budget": { "$ref": "#/$defs/budget" },
           "review": { "$ref": "#/$defs/review" },
+          "validate": { "$ref": "#/$defs/outputValidation" },
           "gates": {
             "type": "array",
             "items": { "$ref": "#/$defs/gate" }
@@ -140,6 +141,29 @@
           "exclusiveMinimum": 0,
           "default": 1,
           "description": "Maximum review-driven target repairs"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputValidation": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "JavaScript regular expression that must match the final assistant output"
+        },
+        "contains": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Strings that must all appear in the final assistant output"
+        },
+        "json": {
+          "type": "boolean",
+          "const": true,
+          "description": "Requires the final assistant output to be valid JSON"
         }
       },
       "additionalProperties": false

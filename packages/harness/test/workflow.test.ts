@@ -289,6 +289,65 @@ stages:
     ).toThrow("unknown field")
   })
 
+  test("parses and validates stage output contracts", () => {
+    const workflow = parseWorkflow({
+      name: "validation",
+      agents: { build: {} },
+      stages: [
+        {
+          id: "implement",
+          agent: "build",
+          prompt: "hello",
+          validate: { pattern: "^DONE", contains: ["summary"], json: true },
+        },
+      ],
+    })
+
+    expect(workflow.stages[0]?.validate).toEqual({ pattern: "^DONE", contains: ["summary"], json: true })
+    expect(
+      parseWorkflow({
+        name: "whitespace-validation",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", validate: { contains: ["\n\n"] } }],
+      }).stages[0]?.validate?.contains,
+    ).toEqual(["\n\n"])
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", validate: { pattern: "[" } }],
+      }),
+    ).toThrow("valid JavaScript regular expression")
+
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [{ id: "implement", agent: "build", prompt: "hello", validate: {} }],
+      }),
+    ).toThrow("must define pattern, contains or json")
+  })
+
+  test("rejects JSON output validation on structured reviews", () => {
+    expect(() =>
+      parseWorkflow({
+        name: "broken",
+        agents: { build: {} },
+        stages: [
+          { id: "implement", agent: "build", prompt: "hello" },
+          {
+            id: "review",
+            agent: "build",
+            prompt: "review",
+            review: { target: "implement" },
+            validate: { json: true },
+          },
+        ],
+      }),
+    ).toThrow("cannot require JSON output and use the review verdict contract")
+  })
+
   test("parses and validates workflow timeouts", () => {
     const workflow = parseWorkflow({
       name: "timeout",

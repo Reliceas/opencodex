@@ -422,7 +422,9 @@ async function runStageAttempt(
   const trace: Array<{ type: string; created?: number }> = []
 
   try {
-    const basePrompt = stage.review ? reviewPrompt(renderTemplate(stage.prompt, variables)) : renderTemplate(stage.prompt, variables)
+    const renderedPrompt = renderTemplate(stage.prompt, variables)
+    const contractedPrompt = stage.validate ? outputValidationPrompt(renderedPrompt, stage.validate) : renderedPrompt
+    const basePrompt = stage.review ? reviewPrompt(contractedPrompt) : contractedPrompt
     const prompt = previous || reviewFeedback ? repairPrompt(basePrompt, previous, reviewFeedback) : basePrompt
     result.prompt = prompt
     const session = await opencode.sessions.create({
@@ -508,6 +510,12 @@ async function runStageAttempt(
     result.completedAt = new Date().toISOString()
     await writeFile(outputFile, result.output)
     await writeFile(traceFile, `${JSON.stringify(trace, null, 2)}\n`)
+
+    const validationError = validateStageOutput(stage, result.output)
+    if (validationError) {
+      result.error = validationError
+      return result
+    }
 
     for (const gate of stage.gates ?? []) {
       if (signal?.aborted) throw interruptedError(signal)
@@ -610,6 +618,47 @@ async function collectSessionOutcome(opencode: HarnessClient, sessionID: string,
   result.cost = finalSession.cost
   result.tokens = finalSession.tokens
   result.output = await latestAssistantText(opencode, sessionID)
+}
+
+function outputValidationPrompt(basePrompt: string, validation: NonNullable<Stage["validate"]>) {
+  const requirements = [
+    validation.pattern !== undefined
+      ? `- Match the JavaScript regular expression ${JSON.stringify(validation.pattern)}`
+      : undefined,
+    ...(validation.contains ?? []).map((expected) => `- Include this exact text: ${JSON.stringify(expected)}`),
+    validation.json ? "- Be valid JSON with no surrounding prose, markdown fence or trailing explanation" : undefined,
+  ].filter((requirement): requirement is string => requirement !== undefined)
+  return [
+    basePrompt,
+    "---",
+    "## Output contract",
+    `Your final assistant response must satisfy every requirement before quality gates run:\n${requirements.join("\n")}`,
+  ].join("\n\n")
+}
+
+function validateStageOutput(stage: Stage, output: string) {
+  const validation = stage.validate
+  if (!validation) return undefined
+  const failures = [
+    validation.pattern !== undefined && !new RegExp(validation.pattern).test(output)
+      ? `pattern ${JSON.stringify(validation.pattern)} did not match`
+      : undefined,
+    ...(validation.contains ?? [])
+      .filter((expected) => !output.includes(expected))
+      .map((expected) => `missing ${JSON.stringify(expected)}`),
+    validation.json ? validateJsonOutput(output) : undefined,
+  ].filter((failure): failure is string => failure !== undefined)
+  if (failures.length === 0) return undefined
+  return `Output validation failed: ${failures.join("; ")}`
+}
+
+function validateJsonOutput(output: string) {
+  try {
+    JSON.parse(output)
+    return undefined
+  } catch {
+    return "output is not valid JSON"
+  }
 }
 
 function needsRepair(attempt: StageAttempt) {
@@ -742,7 +791,7 @@ function repairPrompt(basePrompt: string, previous: StageAttempt | undefined, re
     "## Repair required",
     "The previous work did not pass. Repair the existing work instead of starting over or repeating unchanged output.",
     reviewFeedback ? `Review feedback:\n${clip(reviewFeedback, 4_000)}` : undefined,
-    previous?.error ? `Execution error: ${previous.error}` : undefined,
+    previous?.error ? `Previous error: ${previous.error}` : undefined,
     failedGates.length > 0
       ? [
           "Failed quality gates:",
