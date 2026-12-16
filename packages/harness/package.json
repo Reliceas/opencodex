@@ -30,7 +30,7 @@
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit",
     "demo:self-healing": "bun examples/self-healing-demo.ts",
-    "demo:dashboard": "bun examples/self-healing-demo.ts --dashboard",
+    "demo:dashboard": "bun examples/dashboard-demo.ts",
     "demo:review-loop": "bun examples/review-loop-demo.ts"
   },
   "dependencies": {
