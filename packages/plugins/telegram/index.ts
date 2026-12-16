@@ -5,7 +5,7 @@ import { Plugin } from "@opencode/plugin"
  *
  * - Permission prompts arrive in Telegram with inline Allow / Always / Reject buttons.
  * - A message arrives when a session finishes its turn.
- * - Plain text sent to the bot is forwarded as a prompt to the most recent session,
+ * - Plain text goes to the selected root session or, by default, the most recent one,
  *   so the agent can be steered from a phone.
  *
  * Options: `token` (or TELEGRAM_BOT_TOKEN), `chatId` (or TELEGRAM_CHAT_ID).
@@ -60,8 +60,19 @@ export default Plugin.define({
     // Keyed by request ID: callback data carries it, so a stale button after a restart
     // can never match a different pending request.
     const pending = new Map<string, PendingPermission>()
-    // The session a plain Telegram text prompt goes to: the last one that was active.
-    let lastActiveSession: string | undefined
+    let recent: string | undefined
+    const key = `${apiBase}|${token}`
+    const shared: SharedPoller = pollers.get(key) ?? {
+      instances: new Set(),
+      abort: new AbortController(),
+      started: false,
+    }
+
+    function adopt(id: string) {
+      if (shared.selected || controller.signal.aborted) return
+      recent = id
+      shared.lastActive = instance
+    }
 
     async function api<T = unknown>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
       const response = await fetch(`${apiBase}/bot${token}/${method}`, {
@@ -113,11 +124,10 @@ export default Plugin.define({
     }
 
     async function rootSessions() {
-      const result = await ctx.session
+      return ctx.session
         .list({ parentID: null, order: "desc" })
-        .then((value) => value.data)
-        .catch(() => [])
-      return result
+        .then((value) => value.data.filter((session) => !session.parentID))
+        .catch(() => undefined)
     }
 
     function trackPermission(entry: PendingPermission) {
@@ -136,15 +146,15 @@ export default Plugin.define({
       resources: ReadonlyArray<string>
       message?: string
     }) {
-      markActive()
-      lastActiveSession = request.sessionID
       const entry: PendingPermission = {
         sessionID: request.sessionID,
         requestID: request.id,
         action: request.action,
       }
       trackPermission(entry)
-      const title = (await sessionGet(request.sessionID))?.title ?? undefined
+      const session = await sessionGet(request.sessionID)
+      if (session && !session.parentID) adopt(session.id)
+      const title = session?.title
       const resources = request.resources
         .slice(0, 5)
         .map((item) => `<code>${escapeHtml(item)}</code>`)
@@ -207,35 +217,69 @@ export default Plugin.define({
       if (String(chatID) !== ownerChat) return
 
       if (text === "/status") {
-        const sessions = await rootSessions()
-        if (sessions.length === 0) {
-          await send("No sessions yet.")
+        const sessions = (await rootSessions())?.slice(0, 10)
+        if (!sessions) {
+          await send("⚠️ Could not list sessions. Try /status again.")
           return
         }
-        const lines = sessions
-          .slice(0, 10)
-          .map((session) => `• <b>${escapeHtml(session.title ?? session.id)}</b> <code>${escapeHtml(session.id)}</code>`)
-        await send(`📋 <b>Sessions</b>\n${lines.join("\n")}`)
+        const target = shared.selected?.id ?? recent ?? sessions[0]?.id
+        const lines = sessions.map(
+          (session, index) =>
+            `${index + 1}. <b>${escapeHtml(session.title ?? session.id)}</b> <code>${escapeHtml(session.id)}</code>${session.id === target ? " 🎯" : ""}`,
+        )
+        if (target && !sessions.some((session) => session.id === target))
+          lines.push(`🎯 Current: <code>${escapeHtml(target)}</code>`)
+        const sent = await send(
+          sessions.length === 0
+            ? "No sessions yet."
+            : `📋 <b>Sessions</b>\n${lines.join("\n")}\nSelect with /use N or /use &lt;sessionID&gt;.`,
+        )
+        // A failed refresh preserves the numbering still visible in chat.
+        if (sent && !controller.signal.aborted) shared.snapshot = { instance, ids: sessions.map((session) => session.id) }
         return
       }
-      if (text.startsWith("/use ")) {
-        lastActiveSession = text.slice(5).trim()
-        await send(`🎯 Prompts now go to <code>${escapeHtml(lastActiveSession)}</code>`)
+      if (text === "/use" || text.startsWith("/use ")) {
+        const input = text.slice(4).trim()
+        if (!input) {
+          await send("Specify a session ID or number from /status.")
+          return
+        }
+        const id = /^\d+$/.test(input) ? shared.snapshot?.ids[Number(input) - 1] : input
+        if (!id) {
+          await send(
+            shared.snapshot ? "Session number out of range. Check /status." : "Run /status first to select by number.",
+          )
+          return
+        }
+        const session = await sessionGet(id)
+        if (!session || session.parentID) {
+          await send(session ? "Select a root session from /status." : "Session not found or unavailable. Refresh /status.")
+          return
+        }
+        if (controller.signal.aborted) return
+        shared.selected = { instance, id }
+        await send(`🎯 Prompts now go to <code>${escapeHtml(id)}</code>`)
         return
       }
       if (text.startsWith("/")) {
-        await send("Commands: /status, /use &lt;sessionID&gt;, or plain text to prompt the current session.")
+        await send("Commands: /status, /use N, /use &lt;sessionID&gt;, or plain text to prompt the current session.")
         return
       }
 
-      const target = lastActiveSession ?? (await rootSessions())[0]?.id
+      const current = shared.selected?.id ?? recent
+      const sessions = current ? [] : await rootSessions()
+      if (!sessions) {
+        await send("⚠️ Could not list sessions. Try /status again.")
+        return
+      }
+      const target = current ?? sessions[0]?.id
       if (!target) {
         await send("No session to prompt yet — start one in OpenCodex first.")
         return
       }
       try {
         await ctx.session.prompt({ sessionID: target, text })
-        lastActiveSession = target
+        recent ??= target
         await send(`📨 Sent to <code>${escapeHtml(target)}</code>`)
       } catch (error) {
         await send(`⚠️ Prompt failed: ${escapeHtml(String(error))}`)
@@ -268,12 +312,14 @@ export default Plugin.define({
               }
             }
             if (event.type === "session.execution.succeeded") {
-              markActive()
-              lastActiveSession = event.data.sessionID
               const session = await sessionGet(event.data.sessionID)
               if (!session || session.parentID) continue
+              adopt(session.id)
+              const hint = shared.selected && shared.selected.id !== session.id
+                ? "Check /status to switch sessions."
+                : "Reply with text to continue the session."
               void send(
-                `✅ <b>Turn finished</b>${session.title ? `: <b>${escapeHtml(session.title)}</b>` : ""}\nReply with text to continue the session.`,
+                `✅ <b>Turn finished</b>${session.title ? `: <b>${escapeHtml(session.title)}</b>` : ""}\n${hint}`,
               )
             }
           }
@@ -284,22 +330,14 @@ export default Plugin.define({
       }
     }
 
-    let markActive = () => {}
     // One bot token can only be long-polled by a single consumer, and a server can host
     // several locations — each running its own instance of this plugin. Polling is shared
     // per token across the process and updates fan out to every instance: button callbacks
-    // are claimed by the instance holding that pending request, and plain messages are
-    // answered by the primary (first-registered) instance only, so prompts are not duplicated.
-    const key = `${apiBase}|${token}`
-    let shared = pollers.get(key)
-    if (!shared) {
-      shared = { instances: new Set(), abort: new AbortController(), started: false }
-      pollers.set(key, shared)
-    }
+    // are claimed by the instance holding that pending request, and only one instance answers text.
     const instance: TelegramInstance = {
       aborted: () => controller.signal.aborted,
       owns: (requestID) => pending.has(requestID),
-      message: (text, chatID) => void answerText(text, chatID),
+      message: answerText,
       callback: (data, callbackID) => {
         const [requestID, decision] = data.split(":")
         if (!requestID.startsWith("per_")) return
@@ -313,11 +351,9 @@ export default Plugin.define({
         )
       },
     }
-    markActive = () => {
-      shared.lastActive = instance
-    }
     shared.instances.add(instance)
     if (!shared.started) {
+      pollers.set(key, shared)
       shared.started = true
       // Use the poller's own signal, not this instance's: the instance that started polling
       // can unload while others stay active, and polling must outlive it.
@@ -327,6 +363,9 @@ export default Plugin.define({
     return () => {
       controller.abort()
       shared.instances.delete(instance)
+      if (shared.selected?.instance === instance) shared.selected = undefined
+      if (shared.snapshot?.instance === instance) shared.snapshot = undefined
+      if (shared.lastActive === instance) shared.lastActive = undefined
       if (shared.instances.size === 0) {
         shared.abort.abort()
         pollers.delete(key)
@@ -338,7 +377,7 @@ export default Plugin.define({
 interface TelegramInstance {
   readonly aborted: () => boolean
   readonly owns: (requestID: string) => boolean
-  readonly message: (text: string, chatID: number) => void
+  readonly message: (text: string, chatID: number) => Promise<void>
   readonly callback: (data: string, callbackID: string) => void
   readonly staleCallback: (callbackID: string) => void
 }
@@ -348,6 +387,8 @@ interface SharedPoller {
   readonly abort: AbortController
   started: boolean
   lastActive?: TelegramInstance
+  selected?: { instance: TelegramInstance; id: string }
+  snapshot?: { instance: TelegramInstance; ids: string[] }
 }
 
 const pollers = new Map<string, SharedPoller>()
@@ -369,16 +410,18 @@ async function pollShared(
         const live = [...shared.instances].filter((instance) => !instance.aborted())
         const primary = live[0]
         if (!primary) break
-        // Text goes to the instance that last notified (permission or finished turn),
-        // so "reply to continue" continues the session the message was about.
-        const target = shared.lastActive && live.includes(shared.lastActive) ? shared.lastActive : primary
-        if (update.message?.text) target.message(update.message.text, update.message.chat.id)
+        // Finish validating /use before dispatching a subsequent prompt in the same batch.
+        if (update.message?.text) {
+          const owner = /^\/use \s*\d+\s*$/.test(update.message.text) ? shared.snapshot?.instance : undefined
+          const target = owner ?? shared.selected?.instance ?? shared.lastActive ?? primary
+          await target.message(update.message.text, update.message.chat.id)
+        }
         const callback = update.callback_query
         if (callback?.data) {
           const requestID = callback.data.split(":")[0]
           const owner = live.find((instance) => instance.owns(requestID))
-          if (owner) owner.callback(callback.data, callback.id)
-          else primary.staleCallback(callback.id)
+          if (!owner) primary.staleCallback(callback.id)
+          owner?.callback(callback.data, callback.id)
         }
       }
     } catch {
