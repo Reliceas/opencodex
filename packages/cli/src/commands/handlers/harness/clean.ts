@@ -1,4 +1,4 @@
-import { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanup } from "@opencode/harness"
+import { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanupResult } from "@opencode/harness"
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
 import { Commands } from "../../commands"
@@ -17,7 +17,7 @@ const handler = Effect.fn("cli.harness.clean")(function* (
         olderThanMs: olderThan === undefined ? undefined : parseCleanupDuration(olderThan),
         dryRun: input.dryRun,
       })
-      return renderArtifactCleanup(result)
+      return renderArtifactCleanupResult(result, input.format)
     },
     catch: (cause) => cause,
   })

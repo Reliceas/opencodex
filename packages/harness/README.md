@@ -221,9 +221,10 @@ Artifact directories are durable evidence, but local experiment sweeps can accum
 opencode harness clean .opencode-harness --keep 10
 opencode harness clean .opencode-harness --keep 10 --older-than 7d
 opencode harness clean .opencode-harness --keep 10 --older-than 7d --dry-run
+opencode harness clean .opencode-harness --keep 10 --dry-run --format json
 ```
 
-Cleanup only deletes valid completed runs outside the newest `--keep` count. Incomplete or malformed artifact directories are left untouched and reported as ignored, so an active or corrupted run is not mistaken for disposable evidence. `--older-than` accepts `ms`, `s`, `m`, `h` and `d` durations; `--dry-run` prints the same deletion plan without removing files.
+Cleanup only deletes valid completed runs outside the newest `--keep` count. Incomplete or malformed artifact directories are left untouched and reported as ignored, so an active or corrupted run is not mistaken for disposable evidence. `--older-than` accepts `ms`, `s`, `m`, `h` and `d` durations; `--dry-run` prints the same deletion plan without removing files, and `--format json` makes that plan machine-readable for automation.
 
 Compare a baseline run with a candidate run locally, as JSON for automation, or as a self-contained HTML comparison dashboard:
 

@@ -15,5 +15,5 @@ export {
 export type { ArtifactScan, RunStageSummary, RunSummary } from "./summary"
 export { compareRunArtifacts, compareRunSummaries, renderRunComparison } from "./compare"
 export type { ComparisonMetric, RunComparison, StageComparison } from "./compare"
-export { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanup } from "./clean"
+export { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanup, renderArtifactCleanupResult } from "./clean"
 export type { ArtifactCleanupOptions, ArtifactCleanupResult } from "./clean"
