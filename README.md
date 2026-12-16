@@ -40,7 +40,7 @@ Signature dusk-violet theme (`packages/tui/src/theme/assets/opencodex.json`), da
 ```bash
 bun run --cwd packages/harness demo:self-healing   # deterministic repair artifact demo, no provider keys needed
 bun run --cwd packages/harness demo:review-loop    # deterministic review-loop artifact demo
-bun run --cwd packages/harness demo:dashboard      # scripted demo plus a self-contained HTML report
+bun run --cwd packages/harness demo:dashboard      # two scripted demos plus a self-contained HTML report
 opencode harness validate packages/harness/examples/autonomous-feature.json
 opencode harness report .opencode-harness --format html --output harness-dashboard.html
 opencode harness compare baseline-run candidate-run --format html --output harness-comparison.html

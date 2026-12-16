@@ -64,7 +64,7 @@ bun run --cwd packages/harness demo:review-loop
 bun run --cwd packages/harness demo:dashboard
 ```
 
-The self-healing demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. `demo:dashboard` also renders those artifacts into a self-contained HTML report.
+The self-healing demo scripts the client boundary, forces the first quality gate to fail, then lets the second repair attempt pass. It prints a durable artifact directory containing both attempt outputs, event traces, gate diagnostics, aggregated cost/token metrics and the exact repair prompt in `run.json`. `demo:dashboard` copies the self-healing and review-loop run artifacts into one artifact root and renders them into a self-contained HTML report.
 
 The review-loop demo scripts a `changes-requested` verdict, then shows implementation repair, verification rerun and reviewer approval as six linked sessions with continuous per-stage attempt numbering and aggregate cost/token usage. These are deterministic orchestration demos, not model-quality benchmarks.
 
