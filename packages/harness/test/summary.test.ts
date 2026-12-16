@@ -47,6 +47,34 @@ test("scans harness artifacts newest first and ignores invalid runs", async () =
   }
 })
 
+test("orders runs by timestamp rather than lexicographic offset text", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-order-test-"))
+  try {
+    await writeRun(root, "offset", {
+      id: "offset",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T02:00:00.000+02:00",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+    await writeRun(root, "utc", {
+      id: "utc",
+      workflow: "demo",
+      task: "add validation",
+      status: "passed",
+      startedAt: "2026-01-01T01:00:00.000Z",
+      stages: [stage("implement", "passed", 1, 0.01, 100)],
+    })
+
+    const scan = await scanRunArtifacts(root)
+
+    expect(scan.runs.map((run) => run.id)).toEqual(["utc", "offset"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("renders aggregate markdown and escapes table content", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-summary-markdown-test-"))
   try {

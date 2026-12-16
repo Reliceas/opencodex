@@ -1647,6 +1647,152 @@ test("review-driven repair loop fails after exhausting repairs", async () => {
   }
 })
 
+test("review verdict validation uses configured self-healing attempts", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-retry-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "review-retry-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "implement", agent: "builder", prompt: "Implement {{task}}" },
+          {
+            id: "review",
+            agent: "builder",
+            prompt: "Review {{stage.implement.output}}",
+            attempts: 2,
+            review: { target: "implement" },
+          },
+        ],
+      }),
+    )
+    const scripted = usageClient(
+      root,
+      () => ({
+        cost: 0.01,
+        tokens: { input: 5, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+      0,
+      (sessionID) => {
+        if (sessionID === "session-2") return "Looks acceptable, but no machine-readable verdict"
+        if (sessionID === "session-3") return "Approved\nOPENCODEX_REVIEW: approved"
+        return `implemented by ${sessionID}`
+      },
+    )
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client: scripted.client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(scripted.prompts).toHaveLength(3)
+    expect(scripted.prompts[2]).toContain("## Repair required")
+    expect(scripted.prompts[2]).toContain("Review verdict missing or ambiguous")
+    expect(report.stages.find((stage) => stage.id === "review")?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("event stream disconnect interrupts the active attempt before repair", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-disconnect-test-"))
+  try {
+    const workflowFile = path.join(root, "workflow.json")
+    await Bun.write(
+      workflowFile,
+      JSON.stringify({
+        name: "disconnect-demo",
+        agents: { builder: {} },
+        stages: [{ id: "implement", agent: "builder", prompt: "Implement {{task}}", attempts: 2 }],
+      }),
+    )
+    const interrupts: string[] = []
+    const location = { directory: root }
+    let sessionsCreated = 0
+    let subscriptions = 0
+    const scripted = {
+      sessions: {
+        create: () => {
+          sessionsCreated += 1
+          return Promise.resolve({
+            id: `session-${sessionsCreated}`,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, updated: 1 },
+            location,
+          })
+        },
+        get: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            id: input.sessionID,
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        prompt: () => Promise.resolve({}),
+        interrupt: (input: { readonly sessionID: string }) => {
+          interrupts.push(input.sessionID)
+          return Promise.resolve({ interrupted: true })
+        },
+      },
+      events: {
+        subscribe: () => {
+          subscriptions += 1
+          const subscription = subscriptions
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "server.connected" }
+              if (subscription === 1) return
+              yield { type: "session.execution.succeeded", created: 2, data: { sessionID: "session-2" } }
+            },
+          }
+        },
+      },
+      message: {
+        list: (input: { readonly sessionID: string }) =>
+          Promise.resolve({
+            data: [
+              {
+                id: `message-${input.sessionID}`,
+                time: { created: 2 },
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "test", id: "scripted" },
+                content: [{ type: "text", text: `output ${input.sessionID}` }],
+              },
+            ],
+            cursor: {},
+          }),
+      },
+      shell: {},
+      permission: {},
+    }
+    // SAFETY: this scripted client drops the first event stream before terminal publication to exercise disconnect cleanup.
+    const client = scripted as unknown as HarnessClient
+
+    const report = await runWorkflow({
+      workflow: workflowFile,
+      task: "demo task",
+      directory: root,
+      artifacts: path.join(root, "artifacts"),
+      client,
+    })
+
+    expect(report.status).toBe("passed")
+    expect(interrupts).toEqual(["session-1"])
+    expect(report.stages[0]?.attempts.map((attempt) => attempt.index)).toEqual([1, 2])
+    expect(report.stages[0]?.attempts[0]?.error).toBe("OpenCode event stream disconnected during the stage")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("review stage fails when verdicts conflict", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-review-verdict-test-"))
   try {
