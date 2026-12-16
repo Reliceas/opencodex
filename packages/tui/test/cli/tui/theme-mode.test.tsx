@@ -170,7 +170,9 @@ test("theme providers isolate active themes and error delivery", async () => {
     expect(first.themes()?.selected).toBe("opencode")
     expect(second.themes()?.selected).toBe("opencode")
     expect(first.themes()?.has("invalid-first")).toBeTrue()
+    expect(first.themes()?.has("invalid-second")).toBeFalse()
     expect(second.themes()?.has("invalid-second")).toBeTrue()
+    expect(second.themes()?.has("invalid-first")).toBeFalse()
     expect(first.failure()?.name).toBe("invalid-first")
     expect(second.failure()?.name).toBe("invalid-second")
   } finally {

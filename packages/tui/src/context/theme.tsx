@@ -12,7 +12,6 @@ import {
   hasTheme,
   isThemeSource,
   parseTheme,
-  setCustomThemes,
   setSystemTheme,
   subscribeThemes,
   type ThemeDocumentSource,
@@ -180,7 +179,6 @@ const themeContext = createSimpleContext({
             Object.entries(themes).filter((entry): entry is [string, ThemeDocumentSource] => isThemeSource(entry[1])),
           )
           setCustomSources(discovered)
-          setCustomThemes(discovered)
         })
         .catch(() => setStore("active", "opencode"))
     }

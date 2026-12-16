@@ -14,7 +14,6 @@ export { DEFAULT_THEMES, type Theme, type ThemeV1Json } from "./v1"
 
 export type ThemeDocumentSource = Record<string, unknown>
 
-let customThemes: Record<string, ThemeDocumentSource> = {}
 let systemTheme: ThemeDocumentSource | undefined
 const listeners = new Set<(themes: Record<string, ThemeDocumentSource>) => void>()
 const parsed = { current: new WeakMap<object, ThemeDocument>(), newDesigns: new WeakMap<object, ThemeDocument>() }
@@ -43,7 +42,6 @@ function listThemes(): Record<string, ThemeDocumentSource> {
     ...DEFAULT_THEMES,
     opencode: getOpenCodeTheme(),
     "opencode-classic": getOpenCodeClassicTheme(),
-    ...customThemes,
   }
   return {
     ...themes,
@@ -80,13 +78,6 @@ export function parseTheme(source: ThemeDocumentSource, name = "theme", options:
 export function subscribeThemes(listener: (themes: Record<string, ThemeDocumentSource>) => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)
-}
-
-export function setCustomThemes(themes: Record<string, unknown>) {
-  customThemes = Object.fromEntries(
-    Object.entries(themes).filter((entry): entry is [string, ThemeDocumentSource] => isThemeSource(entry[1])),
-  )
-  syncThemes()
 }
 
 export function setSystemTheme(theme: ThemeDocumentSource | undefined) {
