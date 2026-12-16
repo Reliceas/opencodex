@@ -2,6 +2,7 @@
 
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
+import { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanup } from "./clean"
 import { compareRunArtifacts, renderRunComparison } from "./compare"
 import { parseModelReference } from "./model"
 import { runWorkflow } from "./run"
@@ -44,6 +45,15 @@ try {
     } else {
       process.stdout.write(rendered)
     }
+  } else if (command === "clean") {
+    const options = parseCleanOptions(args.slice(1))
+    const result = await cleanRunArtifacts({
+      directory: options.directory,
+      keep: options.keep,
+      olderThanMs: options.olderThan === undefined ? undefined : parseCleanupDuration(options.olderThan),
+      dryRun: options.dryRun,
+    })
+    process.stdout.write(renderArtifactCleanup(result))
   } else if (command === "compare") {
     const options = parseCompareOptions(args.slice(1))
     const comparison = await compareRunArtifacts(path.resolve(options.baseline), path.resolve(options.candidate))
@@ -63,6 +73,7 @@ Usage:
   opencode-harness validate <workflow-file>
   opencode-harness run <workflow-file> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
   opencode-harness report [artifacts-dir] [--format markdown|json|html] [--output file]
+  opencode-harness clean [artifacts-dir] [--keep count] [--older-than 30d] [--dry-run]
   opencode-harness compare <baseline-artifacts> <candidate-artifacts> [--format markdown|json|html] [--output file] [--fail-on-regression]
 
 Example:
@@ -95,6 +106,36 @@ function parseRunOptions(args: ReadonlyArray<string>) {
     artifacts: values.artifacts,
     model: values.model ? parseModelReference(values.model) : undefined,
   }
+}
+
+function parseCleanOptions(args: ReadonlyArray<string>) {
+  const values: { directory?: string; keep?: number; olderThan?: string; dryRun: boolean } = { dryRun: false }
+  for (let index = 0; index < args.length; index++) {
+    const key = args[index]
+    if (key === "--dry-run") {
+      values.dryRun = true
+      continue
+    }
+    if (key === "--keep" || key === "--older-than") {
+      const value = args[index + 1]
+      if (value === undefined || ["--keep", "--older-than", "--dry-run"].includes(value)) {
+        throw new Error(`Missing value for ${key}`)
+      }
+      if (key === "--keep") {
+        const keep = Number(value)
+        if (value.trim() === "" || !Number.isInteger(keep) || keep < 0) {
+          throw new Error("--keep must be a non-negative integer")
+        }
+        values.keep = keep
+      } else values.olderThan = value
+      index += 1
+      continue
+    }
+    if (key.startsWith("-")) throw new Error(`Unknown option: ${key}`)
+    if (values.directory !== undefined) throw new Error(`Unexpected argument: ${key}`)
+    values.directory = key
+  }
+  return values
 }
 
 function parseCompareOptions(args: ReadonlyArray<string>) {
