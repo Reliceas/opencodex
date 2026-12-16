@@ -113,8 +113,10 @@ export function renderArtifactJson(scan: ArtifactScan): string {
 
 export function renderArtifactHtml(scan: ArtifactScan): string {
   const totals = scanTotals(scan)
+  const workflows = [...new Set(scan.runs.map((run) => escapeHtml(run.workflow)))].sort()
+  const attributes = (run: RunSummary) => `data-workflow="${escapeHtml(run.workflow)}" data-status="${run.status}"`
   const rows = scan.runs.map(
-    (run) => `<tr>
+    (run) => `<tr ${attributes(run)}>
 <td>${escapeHtml(run.startedAt)}</td>
 <td>${escapeHtml(run.workflow)}</td>
 <td><span class="status ${run.status}">${run.status}</span></td>
@@ -129,7 +131,7 @@ export function renderArtifactHtml(scan: ArtifactScan): string {
   )
   const stageRows = scan.runs.flatMap((run) =>
     run.stages.map(
-      (stage) => `<tr>
+      (stage) => `<tr ${attributes(run)}>
 <td>${escapeHtml(run.workflow)}</td>
 <td>${escapeHtml(stage.id)}</td>
 <td><span class="status ${stage.status}">${escapeHtml(stage.status)}</span></td>
@@ -154,6 +156,10 @@ h1, h2 { margin: 0 0 16px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 24px 0 32px; }
 .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 16px; }
 .card strong { display: block; font-size: 28px; margin-top: 8px; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 14px; }
+select, button { background: #161b22; color: inherit; font: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+select { max-width: 55vw; }
+button:hover { border-color: #a5d6ff; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0 32px; font-size: 14px; }
 th, td { border-bottom: 1px solid #30363d; padding: 9px 8px; text-align: left; vertical-align: top; }
 th { color: #9da7b3; font-weight: 600; }
@@ -180,15 +186,57 @@ ${
   scan.runs.length === 0
     ? `<p class="empty">No valid harness runs found.</p>`
     : `<h2>Runs</h2>
+<div class="filters">
+<label>Workflow <select id="workflow">
+<option value="">All workflows</option>
+${workflows.map((name) => `<option value="${name}">${name}</option>`).join("\n")}
+</select></label>
+<label>Status <select id="outcome">
+<option value="">All statuses</option>
+<option value="passed">Passed</option>
+<option value="failed">Failed</option>
+</select></label>
+<button type="button" id="reset">Reset filters</button>
+<output class="note" id="count" aria-live="polite"></output>
+</div>
+<p class="empty" id="empty" hidden>No runs match these filters.</p>
+<div id="results">
 <table>
 <thead><tr><th>Started</th><th>Workflow</th><th>Status</th><th>Task</th><th>Stages</th><th>Attempts</th><th>Duration</th><th>Cost</th><th>Tokens</th><th>Run</th></tr></thead>
-<tbody>${rows.join("\n")}</tbody>
+<tbody id="runs">${rows.join("\n")}</tbody>
 </table>
 <h2>Stage outcomes</h2>
 <table>
 <thead><tr><th>Workflow</th><th>Stage</th><th>Status</th><th>Attempts</th><th>Cost</th><th>Tokens</th><th>Run</th></tr></thead>
-<tbody>${stageRows.join("\n")}</tbody>
-</table>`
+<tbody id="stages">${stageRows.join("\n")}</tbody>
+</table>
+</div>
+<script>
+const workflow = document.getElementById("workflow")
+const outcome = document.getElementById("outcome")
+const runs = Array.from(document.getElementById("runs").rows)
+const stages = Array.from(document.getElementById("stages").rows)
+function update() {
+  const filter = row => {
+    row.hidden = (workflow.value !== "" && row.dataset.workflow !== workflow.value) ||
+      (outcome.value !== "" && row.dataset.status !== outcome.value)
+    return !row.hidden
+  }
+  const matches = runs.filter(filter).length
+  stages.forEach(filter)
+  document.getElementById("count").textContent = matches + " of " + runs.length + (runs.length === 1 ? " run" : " runs")
+  document.getElementById("empty").hidden = matches !== 0
+  document.getElementById("results").hidden = matches === 0
+}
+workflow.onchange = update
+outcome.onchange = update
+document.getElementById("reset").onclick = () => {
+  workflow.value = ""
+  outcome.value = ""
+  update()
+}
+update()
+</script>`
 }
 ${scan.invalid.length > 0 ? `<p class="note">Ignored ${scan.invalid.length} invalid artifact directories.</p>` : ""}
 </main>
