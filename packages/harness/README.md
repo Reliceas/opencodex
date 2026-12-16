@@ -131,7 +131,7 @@ When the verdict requests changes, the harness reruns `review.target` with the o
 
 `budget` can be set at the workflow root and on an individual stage. `cost` is measured in USD; `tokens` is the sum of recorded input, output, reasoning and cache tokens. Stage budgets count all attempts of that stage. Workflow budgets count all completed stage sessions in the run.
 
-Budgets are evaluated when session usage becomes available after an attempt. Crossing either budget fails the stage, prevents further repair attempts and skips later stages. This makes them runaway-spend and retry-admission controls, not hard real-time cancellation for a model call already in flight. Sessions that do not report cost or token usage cannot be counted toward the corresponding budget.
+While a stage is running, the harness polls the session's accumulated usage and interrupts execution when a configured limit is crossed. Budgets are evaluated again when final usage becomes available after the attempt. Crossing either budget fails the stage, prevents further repair attempts and skips later stages. The live watcher is best-effort rather than a provider-side hard cap: usage is only observable when OpenCode records it, and work can finish between polls. Sessions that do not report cost or token usage cannot be counted toward the corresponding budget.
 
 ### Permission presets
 
@@ -197,14 +197,14 @@ This is an MVP, not a finished product:
 
 - stages run sequentially; there is no DAG or parallelism yet
 - workflow definitions are JSON, not YAML
-- budgets are post-attempt admission controls; in-flight streaming cancellation is not implemented yet
+- live budget interruption is best-effort polling, not provider-enforced streaming cancellation
 - human approval gates are not implemented yet (`ask` requests are rejected)
 - model-dependent end-to-end execution requires configured provider credentials
 
 ## Roadmap
 
 1. DAG execution with parallel independent stages and deterministic merge/review steps.
-2. In-flight streaming budget interruption, plus richer cost attribution for background model work.
+2. Streaming-native budget cancellation, plus richer cost attribution for background model work.
 3. Eval suites and richer regression comparisons for models, prompts and policies.
 4. Optional human-in-the-loop approval gates.
 5. YAML workflows with editor completion and migration tooling.
