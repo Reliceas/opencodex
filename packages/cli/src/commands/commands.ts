@@ -417,6 +417,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDescription("Show what would be removed without deleting it"),
               Flag.withDefault(false),
             ),
+            format: Flag.Literals("format", ["text", "json"]).pipe(
+              Flag.withDescription("Cleanup output format"),
+              Flag.withDefault("text"),
+            ),
           },
         }),
         Spec.make("compare", {

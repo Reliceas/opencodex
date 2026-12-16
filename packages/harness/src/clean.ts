@@ -71,6 +71,15 @@ export function renderArtifactCleanup(result: ArtifactCleanupResult): string {
   return `${lines.filter((line) => line !== undefined).join("\n")}\n`
 }
 
+export function renderArtifactCleanupJson(result: ArtifactCleanupResult): string {
+  return `${JSON.stringify(result, null, 2)}\n`
+}
+
+export function renderArtifactCleanupResult(result: ArtifactCleanupResult, format: "text" | "json") {
+  if (format === "json") return renderArtifactCleanupJson(result)
+  return renderArtifactCleanup(result)
+}
+
 export function parseCleanupDuration(input: string): number {
   const match = /^(\d+)(ms|s|m|h|d)$/.exec(input.trim())
   if (!match) throw new Error(`Invalid duration: ${input}; use a value like 30m, 12h or 7d`)

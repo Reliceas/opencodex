@@ -67,12 +67,13 @@ test("cleans artifact runs through the standalone CLI", async () => {
     await writeRun(root, "newest", "2026-01-02T00:00:00.000Z")
     await writeRun(root, "oldest", "2026-01-01T00:00:00.000Z")
 
-    const dry = Bun.spawn([process.execPath, cli, "clean", root, "--keep", "1", "--dry-run"], {
+    const dry = Bun.spawn([process.execPath, cli, "clean", root, "--keep", "1", "--dry-run", "--format", "json"], {
       stdout: "pipe",
       stderr: "pipe",
     })
     expect(await dry.exited).toBe(0)
-    expect(await new Response(dry.stdout).text()).toContain("Would remove 1 harness run; kept 1.")
+    const plan: unknown = JSON.parse(await new Response(dry.stdout).text())
+    expect(plan).toMatchObject({ dryRun: true, keep: 1, candidates: [{ id: "oldest" }] })
     expect(await exists(path.join(root, "oldest"))).toBe(true)
 
     const clean = Bun.spawn([process.execPath, cli, "clean", root, "--keep", "1"], {
