@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { Flock } from "@opencode/util/flock"
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { runWorkflow, writeArtifact } from "../src/run"
+import { resumeRun, runWorkflow, writeArtifact } from "../src/run"
 import type { HarnessClient } from "../src/run"
+import { scanRunArtifacts } from "../src/summary"
 
 test("writes artifacts whose target names are near filesystem filename limits", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-artifact-write-test-"))
@@ -18,6 +21,241 @@ test("writes artifacts whose target names are near filesystem filename limits", 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("does not publish a completed run marker when writing its markdown report fails", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-partial-report-test-"))
+  try {
+    const artifacts = path.join(root, "artifacts")
+    const workflow = path.join(root, "workflow.json")
+    await Bun.write(workflow, JSON.stringify({
+      name: "demo",
+      agents: { builder: {} },
+      stages: [{ id: "build", agent: "builder", prompt: "Build {{task}}" }],
+    }))
+    const scripted = usageClient(root, () => ({ cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }))
+    const client: HarnessClient = {
+      ...scripted.client,
+      sessions: {
+        ...scripted.client.sessions,
+        prompt: async (input) => {
+          const [id] = await readdir(artifacts)
+          await mkdir(path.join(artifacts, id, "run.md"))
+          return scripted.client.sessions.prompt(input)
+        },
+      },
+    }
+
+    await expect(runWorkflow({ workflow, task: "verify artifacts", directory: root, artifacts, client })).rejects.toThrow("run.md")
+
+    const [id] = await readdir(artifacts)
+    const runDirectory = path.join(artifacts, id)
+    expect(await Bun.file(path.join(runDirectory, "run.json")).exists()).toBe(false)
+    expect(await Bun.file(path.join(runDirectory, "stages", "build.md")).text()).toBe("session-1 output")
+    expect((await readdir(runDirectory)).filter((entry) => entry.startsWith(".tmp-"))).toEqual([])
+    for (const directory of [artifacts, runDirectory]) {
+      expect(await scanRunArtifacts(directory)).toMatchObject({ runs: [], invalid: [], incomplete: [runDirectory] })
+    }
+    const cli = Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../src/cli.ts"), "report", artifacts], {
+      cwd: path.resolve(import.meta.dir, ".."),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(await cli.exited).toBe(0)
+    const output = await new Response(cli.stdout).text()
+    expect(output).toContain("Incomplete runs (no final run.json): 1")
+    expect(output).toContain("No valid harness runs found")
+    expect(output).not.toContain("pass rate")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resume skips the completed first stage and runs only the missing stage", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-resume-test-"))
+  try {
+    const workflow = path.join(root, "workflow.json")
+    const artifacts = path.join(root, "artifacts")
+    await Bun.write(
+      workflow,
+      JSON.stringify({
+        name: "resume-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "plan", agent: "builder", prompt: "Plan {{task}}" },
+          { id: "implement", agent: "builder", prompt: "Implement {{stage.plan.output}}" },
+        ],
+      }),
+    )
+    const partial = path.join(artifacts, "partial")
+    await mkdir(path.join(partial, "stages"), { recursive: true })
+    const workflowSource = await Bun.file(workflow).text()
+    await writeArtifact(path.join(partial, "workflow.json"), workflowSource)
+    await writeArtifact(
+      path.join(partial, "run.context.json"),
+      JSON.stringify({
+        id: "partial",
+        workflow: "resume-demo",
+        task: "resume task",
+        directory: root,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        workflowHash: createHash("sha256").update(workflowSource).digest("hex"),
+      }),
+    )
+    await writeArtifact(
+      path.join(partial, "stages", "plan.md"),
+      "saved plan output",
+    )
+    await writeArtifact(
+      path.join(partial, "stages", "plan.checkpoint.json"),
+      JSON.stringify({
+        id: "plan",
+        title: undefined,
+        agent: "builder",
+        status: "passed",
+        output: "saved plan output",
+        gates: [],
+        attempts: [{ index: 1, startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:01.000Z", output: "saved plan output", gates: [] }],
+      }),
+    )
+
+    const scripted = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    const report = await resumeRun(partial, { client: scripted.client })
+
+    expect(report.status).toBe("passed")
+    expect(scripted.prompts).toEqual(["Implement saved plan output"])
+    expect(report.stages.map((stage) => stage.id)).toEqual(["plan", "implement"])
+    expect(report.stages[0]?.attempts).toHaveLength(1)
+    expect(report.stages[1]?.attempts).toHaveLength(1)
+    expect(await Bun.file(path.join(partial, "run.json")).exists()).toBe(true)
+    expect(await Bun.file(path.join(partial, "stages", "plan.checkpoint.json")).exists()).toBe(true)
+    expect(await Bun.file(path.join(partial, "stages", "implement.checkpoint.json")).exists()).toBe(true)
+    expect((await scanRunArtifacts(partial)).runs[0]?.status).toBe("passed")
+    await expect(resumeRun(partial, { client: scripted.client })).rejects.toThrow("completed run")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resume republishes a report without rerunning stages that already checkpointed", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-resume-report-test-"))
+  try {
+    const workflow = path.join(root, "workflow.json")
+    await Bun.write(
+      workflow,
+      JSON.stringify({
+        name: "resume-report-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "plan", agent: "builder", prompt: "Plan {{task}}" },
+          { id: "implement", agent: "builder", prompt: "Implement {{stage.plan.output}}" },
+        ],
+      }),
+    )
+    const first = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    const report = await runWorkflow({ workflow, task: "demo task", directory: root, artifacts: path.join(root, "artifacts"), client: first.client })
+    expect(report.status).toBe("passed")
+    await rm(path.join(report.runDirectory, "run.json"))
+    await rm(path.join(report.runDirectory, "run.md"))
+
+    const second = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    const resumed = await resumeRun(report.runDirectory, { client: second.client })
+
+    expect(second.prompts).toEqual([])
+    expect(resumed.status).toBe("passed")
+    expect(resumed.task).toBe("demo task")
+    expect(resumed.stages.map((stage) => stage.id)).toEqual(["plan", "implement"])
+    expect(await Bun.file(path.join(report.runDirectory, "run.json")).exists()).toBe(true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resume refuses a workflow edited after the run started", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-resume-changed-test-"))
+  try {
+    const partial = await writePartialRun(root, "resume-changed-demo")
+    await Bun.write(
+      path.join(partial, "workflow.json"),
+      JSON.stringify({
+        name: "resume-changed-demo",
+        agents: { builder: {} },
+        stages: [
+          { id: "plan", agent: "builder", prompt: "Plan {{task}} differently" },
+          { id: "implement", agent: "builder", prompt: "Implement {{stage.plan.output}}" },
+        ],
+      }),
+    )
+    const scripted = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    await expect(resumeRun(partial, { client: scripted.client })).rejects.toThrow("workflow.json changed")
+    expect(scripted.prompts).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resume refuses checkpoints that are not a contiguous prefix", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-resume-gap-test-"))
+  try {
+    const partial = await writePartialRun(root, "resume-gap-demo")
+    await rm(path.join(partial, "stages", "plan.checkpoint.json"))
+    await writeArtifact(
+      path.join(partial, "stages", "implement.checkpoint.json"),
+      JSON.stringify({ id: "implement", agent: "builder", status: "passed", output: "done", gates: [], attempts: [] }),
+    )
+    const scripted = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    await expect(resumeRun(partial, { client: scripted.client })).rejects.toThrow("contiguous")
+    expect(scripted.prompts).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resume refuses to continue a run while another resume holds its lock", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-resume-lock-test-"))
+  try {
+    const partial = await writePartialRun(root, "resume-lock-demo")
+    await using _ = await Flock.acquire(`opencode-harness-resume:${partial}`, {
+      dir: path.join(root, "artifacts", ".opencode-harness-resume-locks"),
+      timeoutMs: 1_000,
+    })
+    const scripted = usageClient(root, () => ({ cost: 0, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }), 0)
+    await expect(resumeRun(partial, { client: scripted.client })).rejects.toThrow("Timed out waiting for lock")
+    expect(scripted.prompts).toEqual([])
+    expect(await Bun.file(path.join(partial, "run.json")).exists()).toBe(false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+async function writePartialRun(root: string, name: string) {
+  const workflowSource = JSON.stringify({
+    name,
+    agents: { builder: {} },
+    stages: [
+      { id: "plan", agent: "builder", prompt: "Plan {{task}}" },
+      { id: "implement", agent: "builder", prompt: "Implement {{stage.plan.output}}" },
+    ],
+  })
+  const partial = path.join(root, "artifacts", "partial")
+  await mkdir(path.join(partial, "stages"), { recursive: true })
+  await writeArtifact(path.join(partial, "workflow.json"), workflowSource)
+  await writeArtifact(
+    path.join(partial, "run.context.json"),
+    JSON.stringify({
+      id: "partial",
+      workflow: name,
+      task: "resume task",
+      directory: root,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      workflowHash: createHash("sha256").update(workflowSource).digest("hex"),
+    }),
+  )
+  await writeArtifact(
+    path.join(partial, "stages", "plan.checkpoint.json"),
+    JSON.stringify({ id: "plan", agent: "builder", status: "passed", output: "saved plan output", gates: [], attempts: [] }),
+  )
+  return partial
+}
 
 test("aborting interrupts the active stage", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-harness-abort-test-"))
@@ -82,8 +320,13 @@ test("aborting interrupts the active stage", async () => {
     })
 
     expect(report.status).toBe("failed")
+    expect(report.interrupted).toBe(true)
     expect(report.stages[0]?.error).toBe("Workflow interrupted")
     expect(interrupts).toEqual(["session-abort"])
+    const scan = await scanRunArtifacts(path.join(root, "artifacts"))
+    expect(scan.runs[0]?.interrupted).toBe(true)
+    expect(scan.runs[0]?.error).toBe("Workflow interrupted")
+    expect(await Bun.file(path.join(report.runDirectory, "run.md")).text()).toContain("- Interrupted: yes")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

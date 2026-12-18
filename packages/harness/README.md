@@ -203,6 +203,16 @@ Every run writes a unique directory under `.opencode-harness/` in the target pro
 
 `run.json` is the portfolio-grade contract: it makes runs inspectable, comparable and suitable for eval dashboards.
 
+Harness publishes `run.json` only after `run.md` and the stage artifacts have been written. A run directory with `workflow.json` and `stages/` but no `run.json` is reported as incomplete, including if it is still running. Incomplete runs are listed by path in the JSON report and excluded from pass rates and comparisons. Existing stage outputs remain available for inspection; the report command does not resume execution.
+
+Resume an incomplete run after inspecting its checkpoint prefix:
+
+```bash
+opencode harness resume .opencode-harness/<run-id>
+```
+
+Resume requires `run.context.json` and atomically written `stages/<stage-id>.checkpoint.json` files. It takes a per-run lock, skips only the contiguous successful checkpoint prefix, continues at the first missing stage, and refuses already published runs or non-contiguous checkpoints. A completed stage is never started again by resume.
+
 `run.md` lists stages, quality gates and usage. When a gate fails, a dedicated Failed gates section records the attempt scope, required/optional label, exit code or timeout, and a sanitized, bounded tail of the captured error and output, so a failed run can be debugged from the report alone.
 
 Summarize a directory of runs locally, as JSON for automation, or as a self-contained HTML dashboard:
@@ -213,7 +223,7 @@ opencode harness report .opencode-harness --format json
 opencode harness report .opencode-harness --format html --output harness-dashboard.html
 ```
 
-The report includes pass rate, attempts, durations, cost/token totals, per-workflow reliability summaries, per-run rows, stage outcomes and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control.
+The report includes pass rate, attempts, durations, cost/token totals, per-workflow reliability summaries, per-run rows, stage outcomes, quality-gate attempt timelines (`passed`, `recovered`, `unresolved` and `not-rechecked`), interrupted-run diagnostics with their cause, and a count of ignored malformed artifact directories. The HTML dashboard is fully offline and filters runs by workflow and status, showing a matching/total count, an empty state and a reset control. An interrupted run retains the failed status for CI while its interruption state remains separately inspectable.
 
 Artifact directories are durable evidence, but local experiment sweeps can accumulate them quickly. Clean old valid runs while retaining the newest evidence:
 

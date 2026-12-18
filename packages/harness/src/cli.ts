@@ -5,7 +5,7 @@ import path from "node:path"
 import { cleanRunArtifacts, parseCleanupDuration, renderArtifactCleanupResult } from "./clean"
 import { compareRunArtifacts, renderRunComparison } from "./compare"
 import { parseModelReference } from "./model"
-import { runWorkflow } from "./run"
+import { resumeRun, runWorkflow } from "./run"
 import { renderArtifactScan, scanRunArtifacts } from "./summary"
 import { loadWorkflow } from "./workflow"
 
@@ -32,6 +32,12 @@ try {
       artifacts: options.artifacts,
       model: options.model,
     })
+    console.log(`${report.status}: ${path.join(report.runDirectory, "run.json")}`)
+    if (report.status !== "passed") process.exitCode = 1
+  } else if (command === "resume") {
+    const directory = args[1]
+    if (!directory) throw new Error("Usage: opencode-harness resume <incomplete-run-directory>")
+    const report = await resumeRun(path.resolve(directory))
     console.log(`${report.status}: ${path.join(report.runDirectory, "run.json")}`)
     if (report.status !== "passed") process.exitCode = 1
   } else if (command === "report") {
@@ -72,6 +78,7 @@ try {
 Usage:
   opencode-harness validate <workflow-file>
   opencode-harness run <workflow-file> --task <task> [--directory <dir>] [--artifacts <dir>] [--model provider/model#variant]
+  opencode-harness resume <incomplete-run-directory>
   opencode-harness report [artifacts-dir] [--format markdown|json|html] [--output file]
   opencode-harness clean [artifacts-dir] [--keep count] [--older-than 30d] [--dry-run] [--format text|json]
   opencode-harness compare <baseline-artifacts> <candidate-artifacts> [--format markdown|json|html] [--output file] [--fail-on-regression]
