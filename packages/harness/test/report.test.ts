@@ -52,6 +52,12 @@ test("optional failures remain visible on passing runs", () => {
   expect(text).toContain("missing tool")
 })
 
+test("marks an interrupted run separately from its failed status", () => {
+  expect(renderReportMarkdown({ ...report, interrupted: true, error: "Workflow interrupted" })).toContain(
+    "- Interrupted: yes",
+  )
+})
+
 test("only the failed attempt appears after a successful retry", () => {
   const passed: GateResult = { ...gate, status: "passed", stdout: "retry succeeded" }
   const attempt = { startedAt: report.startedAt, output: "" }

@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { OpenCodeClient, TokenUsageInfo } from "@opencode/client"
+import { Flock } from "@opencode/util/flock"
 import { loadWorkflow, renderTemplate } from "./workflow"
 import type { ModelReference } from "./model"
 import { renderReportMarkdown } from "./report"
@@ -36,6 +37,46 @@ export type RunWorkflowOptions = {
   readonly model?: ModelReference
   /** Aborting interrupts the active stage and stops the workflow after writing its report. */
   readonly signal?: AbortSignal
+}
+
+export type ResumeRunOptions = Pick<RunWorkflowOptions, "client" | "model" | "signal">
+
+export type ResumeContext = {
+  readonly id: string
+  readonly workflow: string
+  readonly task: string
+  readonly directory: string
+  readonly startedAt: string
+  readonly workflowHash: string
+}
+
+export async function resumeRun(runDirectory: string, options: ResumeRunOptions = {}): Promise<RunReport> {
+  const directory = path.resolve(runDirectory)
+  return Flock.withLock(
+    `opencode-harness-resume:${directory}`,
+    async () => {
+      const context = await readResumeContext(directory)
+      if (await Bun.file(path.join(directory, "run.json")).exists()) {
+        throw new Error(`Cannot resume completed run: ${directory}`)
+      }
+      const workflowFile = path.join(directory, "workflow.json")
+      const workflowSource = await Bun.file(workflowFile).text()
+      const workflow = await loadWorkflow(workflowFile)
+      if (workflow.name !== context.workflow) {
+        throw new Error(`Cannot resume: workflow changed from ${context.workflow} to ${workflow.name}`)
+      }
+      if (hashWorkflow(workflowSource) !== context.workflowHash) {
+        throw new Error("Cannot resume: workflow.json changed after the run started")
+      }
+      const checkpoints = await Promise.all(workflow.stages.map((stage) => readStageCheckpoint(directory, stage.id)))
+      const completed = checkpoints.filter((checkpoint): checkpoint is StageResult => checkpoint !== undefined)
+      if (completed.some((stage, index) => stage.id !== workflow.stages[index]?.id)) {
+        throw new Error("Cannot resume: completed stage checkpoints are not a contiguous workflow prefix")
+      }
+      return continueWorkflow({ directory: context.directory, runDirectory: directory, context, workflow, completed, nextIndex: completed.length, ...options })
+    },
+    { dir: path.join(path.dirname(directory), ".opencode-harness-resume-locks"), timeoutMs: 1_000, staleMs: 60_000 },
+  )
 }
 
 export type GateResult = {
@@ -93,6 +134,7 @@ export type RunReport = {
   readonly startedAt: string
   readonly completedAt?: string
   readonly error?: string
+  readonly interrupted?: boolean
   readonly stages: ReadonlyArray<StageResult>
   readonly gates: ReadonlyArray<GateResult>
   readonly runDirectory: string
@@ -109,9 +151,14 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     `${stamp}-${randomUUID().slice(0, 8)}`,
   )
   await mkdir(path.join(runDirectory, "stages"), { recursive: true })
-  await writeArtifact(path.join(runDirectory, "workflow.json"), `${JSON.stringify(workflow, null, 2)}\n`)
+  const workflowSource = `${JSON.stringify(workflow, null, 2)}\n`
+  await writeArtifact(path.join(runDirectory, "workflow.json"), workflowSource)
 
   const startedAt = new Date().toISOString()
+  await writeArtifact(
+    path.join(runDirectory, "run.context.json"),
+    `${JSON.stringify({ id: path.basename(runDirectory), workflow: workflow.name, task: options.task, directory, startedAt, workflowHash: hashWorkflow(workflowSource) } satisfies ResumeContext, null, 2)}\n`,
+  )
   const stages: StageResult[] = []
   const workflowGates: GateResult[] = []
   const embedded = options.client
@@ -133,6 +180,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     startedAt: string
     completedAt?: string
     error?: string
+    interrupted?: boolean
     stages: ReadonlyArray<StageResult>
     gates: ReadonlyArray<GateResult>
     runDirectory: string
@@ -256,6 +304,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
         const reviewed = await completeReview(stage, result)
         result = reviewed.result
         if (reviewed.failed) failed = true
+        if (!failed) await writeStageCheckpoint(runDirectory, result)
       }
       if (
         result.status === "failed" ||
@@ -285,6 +334,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     if (!(error instanceof WorkflowInterruptedError)) throw error
     report.status = "failed"
     report.error = errorMessage(error)
+    report.interrupted = true
     report.completedAt = new Date().toISOString()
     recordRunUsage(report)
     await writeReport(runDirectory, report)
@@ -299,6 +349,138 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunRepor
     }
     if (embedded) await embedded.close()
   }
+}
+
+async function continueWorkflow(input: {
+  directory: string
+  runDirectory: string
+  context: ResumeContext
+  workflow: Workflow
+  completed: ReadonlyArray<StageResult>
+  nextIndex: number
+  client?: HarnessClient
+  model?: ModelReference
+  signal?: AbortSignal
+}): Promise<RunReport> {
+  const stages = [...input.completed]
+  const workflowGates: GateResult[] = []
+  const embedded = input.client ? undefined : await (await import("@opencode/sdk")).OpenCode.create()
+  const opencode = input.client ?? embedded
+  if (!opencode) throw new Error("OpenCode client was not initialized")
+  const startedAt = input.context.startedAt
+  const runDirectory = input.runDirectory
+  const report: {
+    id: string
+    workflow: string
+    task: string
+    directory: string
+    status: "passed" | "failed"
+    startedAt: string
+    completedAt?: string
+    error?: string
+    stages: StageResult[]
+    gates: GateResult[]
+    runDirectory: string
+    cost?: number
+    tokens?: TokenUsageInfo
+  } = {
+    id: path.basename(runDirectory),
+    workflow: input.workflow.name,
+    task: input.context.task,
+    directory: input.directory,
+    status: "passed" as const,
+    startedAt,
+    stages,
+    gates: workflowGates,
+    runDirectory,
+  }
+  const variables: Record<string, string> = {
+    task: report.task,
+    "run.directory": input.directory,
+    "workflow.name": input.workflow.name,
+  }
+  for (const stage of stages) variables[`stage.${stage.id}.output`] = stage.output
+  try {
+    for (const stage of input.workflow.stages.slice(input.nextIndex)) {
+      const result = await runStage(
+        opencode,
+        input.workflow,
+        stage,
+        variables,
+        input.directory,
+        runDirectory,
+        input.model,
+        input.signal,
+        {
+          workflowUsage: { cost: totalCost(stages), tokens: totalTokens(stages) },
+          stageUsage: {},
+          attemptOffset: 0,
+        },
+      )
+      stages.push(result)
+      variables[`stage.${stage.id}.output`] = result.output
+      if (result.status === "failed") throw new Error(`Stage ${stage.id} failed during resume`)
+      await writeStageCheckpoint(runDirectory, result)
+    }
+    for (const gate of input.workflow.gates) {
+      const result = await executeGate(opencode, gate, input.directory, input.signal)
+      workflowGates.push(result)
+      if (result.status !== "passed" && !result.optional) throw new Error(`Workflow gate failed during resume: ${gate.command}`)
+    }
+    report.completedAt = new Date().toISOString()
+    report.status = "passed"
+    recordRunUsage(report)
+    await writeReport(runDirectory, report)
+    return report
+  } catch (error) {
+    report.status = "failed"
+    report.error = errorMessage(error)
+    report.completedAt = new Date().toISOString()
+    recordRunUsage(report)
+    await writeReport(runDirectory, report)
+    return report
+  } finally {
+    if (embedded) await embedded.close()
+  }
+}
+
+async function readStageCheckpoint(runDirectory: string, stageID: string): Promise<StageResult | undefined> {
+  try {
+    const input: unknown = await Bun.file(path.join(runDirectory, "stages", `${stageID}.checkpoint.json`)).json()
+    if (!recordValue(input) || input.id !== stageID || input.status !== "passed" || !Array.isArray(input.attempts)) return undefined
+    if (typeof input.agent !== "string" || typeof input.output !== "string") return undefined
+    return input as unknown as StageResult
+  } catch {
+    return undefined
+  }
+}
+
+export async function readResumeContext(runDirectory: string): Promise<ResumeContext> {
+  const input: unknown = await Bun.file(path.join(path.resolve(runDirectory), "run.context.json")).json()
+  if (!recordValue(input)) throw new Error(`Cannot resume: missing run context in ${runDirectory}`)
+  if (
+    typeof input.id !== "string" ||
+    typeof input.workflow !== "string" ||
+    typeof input.task !== "string" ||
+    typeof input.directory !== "string" ||
+    typeof input.startedAt !== "string" ||
+    typeof input.workflowHash !== "string"
+  ) {
+    throw new Error(`Cannot resume: invalid run context in ${runDirectory}`)
+  }
+  return input as unknown as ResumeContext
+}
+
+async function writeStageCheckpoint(runDirectory: string, stage: StageResult) {
+  await writeArtifact(path.join(runDirectory, "stages", `${stage.id}.checkpoint.json`), `${JSON.stringify(stage, null, 2)}\n`)
+}
+
+function recordValue(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null && !Array.isArray(input)
+}
+
+function hashWorkflow(source: string) {
+  return createHash("sha256").update(source).digest("hex")
 }
 
 async function runStage(
@@ -1047,8 +1229,8 @@ function recordRunUsage(report: { stages: ReadonlyArray<StageResult>; cost?: num
 
 export async function writeArtifact(file: string, content: string) {
   const temporary = path.join(path.dirname(file), `.tmp-${randomUUID()}`)
-  await writeFile(temporary, content)
   try {
+    await writeFile(temporary, content)
     await rename(temporary, file)
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined)
