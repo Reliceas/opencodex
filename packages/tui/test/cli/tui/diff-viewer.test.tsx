@@ -1264,6 +1264,7 @@ test("compact help scrolls at a narrow size and reflects customized bindings", a
     await viewer.app.flush()
     // The compact layout has no file tree to toggle.
     expect(viewer.app.captureCharFrame()).not.toContain("Show / hide file tree")
+    expect(viewer.app.captureCharFrame()).not.toContain("Collapse / expand all folders")
     expect(viewer.app.captureCharFrame()).not.toContain("Focus files")
     expect(viewer.app.captureCharFrame()).toMatch(/x\s+Close diff viewer/)
     viewer.app.mockInput.pressEscape()
@@ -1285,6 +1286,7 @@ test.each([
     viewer.app.mockInput.pressKey(input.key, { shift: input.shift })
     await viewer.app.waitForFrame((frame) => frame.includes("Diff shortcuts"))
     expect(viewer.app.captureCharFrame()).toContain("Next file")
+    expect(viewer.app.captureCharFrame()).toContain("Collapse / expand all folders")
     viewer.app.mockInput.pressEscape()
     await viewer.app.waitForFrame((frame) => !frame.includes("Diff shortcuts"))
     expect(viewer.app.captureCharFrame()).toContain("const first")
@@ -1907,6 +1909,35 @@ test("tree keyboard navigation skips collapsed children and returns to patches o
     await app.renderOnce()
     expect(viewer.current().type).toBe("plugin")
     expect(scroll.scrollTop).toBe(top)
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})
+
+test("shift arrows fold all directories while keeping the tree cursor on the same root", async () => {
+  const viewer = await renderDiffViewer(
+    ["docs/readme.txt", "src/a/first.txt", "src/b/second.txt", "test/third.txt"].map((file) => ({ ...hunkDiff[0], file })),
+    { width: 160, height: 28, kittyKeyboard: true },
+  )
+  try {
+    const app = viewer.app
+    await app.waitForFrame((frame) => frame.includes("▾ src"))
+    app.mockInput.pressKey("t")
+    app.mockInput.pressArrow("left", { shift: true })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("▸ docs")
+    expect(app.captureCharFrame()).toContain("▸ src")
+    expect(app.captureCharFrame()).toContain("▸ test")
+    app.mockInput.pressArrow("right", { shift: true })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("▾ docs")
+    expect(app.captureCharFrame()).toContain("▾ a")
+    expect(app.captureCharFrame()).toContain("▾ test")
+    app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("▸ docs")
+    expect(app.captureCharFrame()).toContain("▾ src")
+    expect(findScrollBox(app.renderer.root)!.scrollTop).toBe(0)
   } finally {
     viewer.app.renderer.destroy()
   }
