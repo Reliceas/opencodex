@@ -63,7 +63,7 @@ test("sidebar shows available context usage", async () => {
   try {
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Context")
-    expect(app.captureCharFrame()).toContain("1,234 tokens")
+    expect(app.captureCharFrame()).toContain(`${(1234).toLocaleString()} tokens`)
   } finally {
     app.renderer.destroy()
   }
