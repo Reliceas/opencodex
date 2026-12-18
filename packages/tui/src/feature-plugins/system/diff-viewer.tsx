@@ -565,6 +565,15 @@ export function DiffViewerContent(props: {
     if (row.kind === "directory" && expandedFileNodes().has(row.id) !== open) clickFileTreeRow(row)
   }
 
+  const setAllDirectoriesOpen = (open: boolean) => {
+    const rows = treeRows()
+    const cursor = treeCursor()!
+    // Collapsing hides descendants, but their top-level ancestor always stays visible.
+    const target = open ? rows[cursor] : rows.findLast((row, index) => index <= cursor && row.depth === 0)
+    setExpandedFileNodes(open ? allExpandedFileTreeDirectories(fileTree()) : new Set<number>())
+    setTreeCursor(treeRows().findIndex((row) => row.id === target!.id))
+  }
+
   const toggleFileReviewed = (fileIndex: number | undefined) => {
     if (fileIndex === undefined) return
     const file = files()[fileIndex]?.file
@@ -892,6 +901,8 @@ export function DiffViewerContent(props: {
       { bind: "down", run: () => moveTreeCursor(1) },
       { bind: "left", run: () => setDirectoryOpen(false) },
       { bind: "right", run: () => setDirectoryOpen(true) },
+      { bind: "shift+left", run: () => setAllDirectoriesOpen(false) },
+      { bind: "shift+right", run: () => setAllDirectoriesOpen(true) },
       { bind: "return", run: () => clickFileTreeRow(treeRows()[treeCursor()!]) },
       { bind: "escape", run: focusPatches },
     ],
@@ -1300,7 +1311,13 @@ function DiffViewerHelpDialog(props: { context: Plugin.Context; single: boolean;
       rows: [
         { shortcut: shortcut("diff.toggle_view"), label: "Split / unified" },
         { shortcut: shortcut("diff.single_patch"), label: "All files / single file" },
-        ...(props.tree ? [{ shortcut: shortcut("diff.toggle_file_tree"), label: "Show / hide file tree" }] : []),
+        ...(props.tree
+          ? [
+              { shortcut: shortcut("diff.toggle_file_tree"), label: "Show / hide file tree" },
+              { shortcut: () => "t / esc", label: "Focus tree / return to diff" },
+              { shortcut: () => "shift+← / →", label: "Collapse / expand all folders" },
+            ]
+          : []),
         { shortcut: shortcut("diff.switch_source"), label: "Switch diff source" },
         ...(props.fullscreen
           ? [{ shortcut: shortcut("diff.toggle_fullscreen"), label: "Full screen / split view" }]

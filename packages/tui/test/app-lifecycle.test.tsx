@@ -277,6 +277,7 @@ test("SIGHUP clears title and disposes scoped resources once", async () => {
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
     await ready
+    await setup.renderer.nativeScene.driver.idle()
     process.emit("SIGHUP")
     await task
 
