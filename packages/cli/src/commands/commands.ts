@@ -380,6 +380,12 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("resume", {
+          description: "Resume an incomplete harness run",
+          params: {
+            directory: Argument.String("directory").pipe(Argument.withDescription("Incomplete run artifact directory")),
+          },
+        }),
         Spec.make("report", {
           description: "Summarize harness run artifacts",
           params: {

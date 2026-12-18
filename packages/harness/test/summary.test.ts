@@ -177,6 +177,103 @@ test("escapes untrusted workflow content in html dashboards", async () => {
 })
 
 
+test("reports gate recovery from attempts without counting the final stage snapshot twice", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "harness-gates-"))
+  try {
+    const check = { command: "check <api> | lint", optional: false, status: "passed", stdout: "private log" }
+    const failed = { ...check, status: "failed" }
+    await writeRun(root, "demo", {
+      workflow: "build",
+      task: "validate",
+      startedAt: "2026-01-01T00:00:00Z",
+      status: "passed",
+      stages: [{
+        id: "implement",
+        status: "passed",
+        gates: [check, check],
+        attempts: [
+          { index: 1, gates: [failed, check] },
+          { index: 2, gates: [] },
+          { index: 3, gates: [check, check] },
+        ],
+      }],
+      gates: [{ ...check, status: "timed-out", optional: true }],
+    })
+    const scan = await scanRunArtifacts(root)
+    expect(scan.runs[0]?.gateHistory?.map((gate) => gate.outcome)).toEqual(["recovered", "passed", "unresolved"])
+    expect(JSON.stringify(scan)).not.toContain("private log")
+    const markdown = renderArtifactMarkdown(scan)
+    expect(markdown).toContain("#1 failed → #3 passed")
+    expect(markdown).toContain("check <api> \\| lint")
+    expect(markdown).toContain("optional | timed-out | unresolved")
+    const html = renderArtifactHtml(scan)
+    expect(html).toContain("check &lt;api&gt; | lint")
+    expect(html).toContain("#1 failed → #3 passed")
+    const page = dashboard(html)
+    expect(page.gates?.rows).toHaveLength(3)
+    page.outcome.value = "failed"
+    page.outcome.onchange()
+    expect(page.gates?.rows.every((row) => row.hidden)).toBe(true)
+    page.reset.onclick()
+    expect(page.gates?.rows.every((row) => !row.hidden)).toBe(true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a later failure or an attempt that skips checks cannot count as a recovery", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "harness-recheck-"))
+  try {
+    const gate = { command: "test", status: "passed", optional: false }
+    await writeRun(root, "demo", {
+      workflow: "build",
+      task: "validate",
+      startedAt: "2026-01-01T00:00:00Z",
+      status: "failed",
+      stages: [{
+        id: "repair",
+        status: "failed",
+        attempts: [
+          { gates: [{ ...gate, status: "failed" }, gate] },
+          { gates: [gate, { ...gate, status: "interrupted" }] },
+          { gates: [] },
+        ],
+      }],
+    })
+    const scan = await scanRunArtifacts(root)
+    expect(scan.runs[0]?.gateHistory?.map((gate) => gate.outcome)).toEqual(["not-rechecked", "unresolved"])
+    expect(renderArtifactMarkdown(scan)).toContain("#1 passed → #2 interrupted")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("preserves interrupted state and reason in run summaries and dashboards", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "harness-interrupted-summary-"))
+  try {
+    await writeRun(root, "stopped", {
+      workflow: "build",
+      task: "validate",
+      startedAt: "2026-01-01T00:00:00Z",
+      status: "failed",
+      interrupted: true,
+      error: "Workflow interrupted: timed out after 20ms",
+      stages: [],
+    })
+
+    const scan = await scanRunArtifacts(root)
+    expect(scan.runs[0]).toMatchObject({
+      status: "failed",
+      interrupted: true,
+      error: "Workflow interrupted: timed out after 20ms",
+    })
+    expect(renderArtifactMarkdown(scan)).toContain("Workflow interrupted: timed out after 20ms")
+    expect(renderArtifactHtml(scan)).toContain("Workflow interrupted: timed out after 20ms")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("filters runs and their stages by workflow and run status together", () => {
   const page = dashboard()
   expect(page.count.textContent).toBe("3 of 3 runs")
@@ -253,8 +350,7 @@ function mixedRuns() {
   })
 }
 
-function dashboard() {
-  const html = mixedRuns()
+function dashboard(html = mixedRuns()) {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
   if (!script) throw new Error("Missing inline dashboard script")
   // Bun has no browser DOM. Drive the emitted script with the rendered controls and rows.
@@ -271,7 +367,7 @@ function dashboard() {
   )
   runInNewContext(script, { document: { getElementById: (id: string) => controls[id] } })
   const { workflow, outcome, count, empty, reset, runs, stages } = controls
-  return { workflow, outcome, count, empty, reset, html, rows: [...runs.rows, ...stages.rows] }
+  return { workflow, outcome, count, empty, reset, html, gates: controls.gates, rows: [...runs.rows, ...stages.rows] }
 }
 
 test("accepts a single run directory as well as an artifact root", async () => {

@@ -7,6 +7,7 @@ export function renderReportMarkdown(report: RunReport): string {
     ``,
     `- Workflow: ${plainText(report.workflow)}`,
     `- Status: ${report.status}`,
+    report.interrupted ? `- Interrupted: yes` : undefined,
     report.error ? `- Error: ${plainText(report.error).replaceAll("\n", " ")}` : undefined,
     `- Task: ${plainText(report.task)}`,
     `- Directory: ${plainText(report.directory)}`,

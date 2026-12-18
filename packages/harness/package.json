@@ -37,6 +37,7 @@
   "dependencies": {
     "@opencode/client": "workspace:*",
     "@opencode/sdk": "workspace:*",
+    "@opencode/util": "workspace:*",
     "yaml": "2.9.1"
   },
   "devDependencies": {
